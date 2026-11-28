@@ -222,27 +222,51 @@ func fmtTs(ts []float64) string {
 // load (not timed) copies the class's secret into the fixed input
 // variable, then run (timed) executes the operation on it. The loaders of
 // TestConstantTimeStatistical (interleavedLoader) read both classes from
-// one array through one code path, so only the secret value differs.
+// one array through one code path; see there for what remains
+// class-dependent.
 func sampleClasses(samples int, load func(class, i int), run func()) (a, b []float64) {
 	rng := rand.New(rand.NewSource(time.Now().UnixNano()))
-	// Result buffers are allocated before sampling and the result slot is
-	// selected by index: no allocation, slice growth or branch on the class
-	// happens while sampling (AMD64 run 4 and diagnostics 1-2, 2026-11-28:
-	// a class-independent harness bias in one measurement that the
-	// counterbalancing could not cancel).
-	var buf [2][]float64
-	buf[0], buf[1] = make([]float64, samples), make([]float64, samples)
-	var cnt [2]int
+	// The result buffer and the class tags are allocated before sampling,
+	// and each sample is written at its own position i, whatever its
+	// class: no allocation, slice growth, branch on the class or
+	// class-specific result address while sampling (AMD64 run 4 and lab
+	// diagnostics 1-2, 2026-11-28). The split by class happens afterwards.
+	res := make([]float64, samples)
+	cls := make([]uint8, samples)
 	for i := 0; i < samples; i++ {
 		class := rng.Intn(2)
 		load(class, i)
 		start := time.Now()
 		run()
-		d := float64(time.Since(start).Nanoseconds())
-		buf[class][cnt[class]] = d
-		cnt[class]++
+		res[i] = float64(time.Since(start).Nanoseconds())
+		cls[i] = uint8(class)
 	}
-	return buf[0][:cnt[0]], buf[1][:cnt[1]]
+	for i, d := range res {
+		if cls[i] == 0 {
+			a = append(a, d)
+		} else {
+			b = append(b, d)
+		}
+	}
+	return a, b
+}
+
+// counterbalancedHalf measures one comparison in both class orders, with
+// loaders xy (x is class 0) and yx (y is class 0), in the order (xy then
+// yx), or (yx then xy) when swap is set, and returns the half differences
+// (t(xy) - t(yx)) / 2 of both statistics. The sign convention is that of
+// (x, y) in both orders: a real difference keeps its sign, a positional
+// bias of the harness that is the same in both measurements cancels.
+func counterbalancedHalf(samples int, xy, yx func(class, i int), run func(), swap bool) (own, pooled float64) {
+	var o1, p1, o2, p2 float64
+	if swap {
+		o2, p2 = measureClassesBoth(samples, yx, run)
+		o1, p1 = measureClassesBoth(samples, xy, run)
+	} else {
+		o1, p1 = measureClassesBoth(samples, xy, run)
+		o2, p2 = measureClassesBoth(samples, yx, run)
+	}
+	return (o1 - o2) / 2, (p1 - p2) / 2
 }
 
 func interleavedLoader(x, y []scalar, kx, ky []PrivateKey, rng *rand.Rand, load func(*scalar, *PrivateKey)) func(class, i int) {
@@ -377,16 +401,21 @@ func TestConstantTimeStatistical(t *testing.T) {
 			// pair stores the two classes' secrets and keys in ONE array, at
 			// slots drawn at random (independently of the classes), and
 			// selects the slot by index, without a branch on the class.
-			// Together with the preallocated result buffers of sampleClasses
-			// and the random order below, no element of the harness differs
-			// between the classes except the secret value. Reason: on AMD64
+			// Together with sampleClasses (one preallocated result buffer
+			// written at position i for either class) and the random order
+			// below, the class-specific elements of the previous harness are
+			// removed: one array per class, a branch on the class, per-class
+			// result slices grown during sampling, a fixed order. What still
+			// depends on the class is the secret value, its (random) slot and
+			// one entry of the slot table, slot[2*(i%n)+class], adjacent to
+			// the other class's entry. Reason: on AMD64
 			// (run 4 and lab diagnostics 1-2, 2026-11-28) the previous
 			// harness showed a bias between two sets of random keys in one
 			// measurement at a reproducible position of the sequence, with
 			// the same sign in every run, while the same keys measured in the
 			// other order were within the bound: a harness effect, not a
 			// value dependence. Its exact mechanism was not identified, so
-			// every class-specific element was removed.
+			// these class-specific elements were removed.
 			pair := func(x, y []scalar) func(class, i int) {
 				return interleavedLoader(x, y, keysOf[&x[0]], keysOf[&y[0]], rng, loadScalar)
 			}
@@ -400,17 +429,7 @@ func TestConstantTimeStatistical(t *testing.T) {
 			// drift of the positional bias over time cannot give the
 			// half-difference a consistent sign.
 			both := func(x, y []scalar) (own, pooled float64) {
-				first, second := pair(x, y), pair(y, x)
-				swap := rng.Intn(2) == 1
-				if swap {
-					first, second = second, first
-				}
-				o1, p1 := measureClassesBoth(samples, first, op.run)
-				o2, p2 := measureClassesBoth(samples, second, op.run)
-				if swap {
-					o1, o2, p1, p2 = o2, o1, p2, p1
-				}
-				return (o1 - o2) / 2, (p1 - p2) / 2
+				return counterbalancedHalf(samples, pair(x, y), pair(y, x), op.run, rng.Intn(2) == 1)
 			}
 			to, tpo := both(a, b)
 			co, cpo := both(c, b)
@@ -883,12 +902,12 @@ func TestTimingHarnessDetectsInjectedLeak(t *testing.T) {
 		}
 	}
 	keys := make([]PrivateKey, 256)
-	for r := 0; r < 3; r++ {
-		o1, p1 := measureClassesBoth(20000, interleavedLoader(a, b, keys, keys, rng, load), op)
-		o2, p2 := measureClassesBoth(20000, interleavedLoader(b, a, keys, keys, rng, load), op)
-		own, pooled := (o1-o2)/2, (p1-p2)/2
+	for r := 0; r < 4; r++ {
+		swap := r%2 == 1 // both forced orders of the shared counterbalancing
+		own, pooled := counterbalancedHalf(20000, interleavedLoader(a, b, keys, keys, rng, load),
+			interleavedLoader(b, a, keys, keys, rng, load), op, swap)
 		if !(own > 4.5 && pooled > 4.5) {
-			t.Fatalf("run %d: injected leak not found through the harness: own %.2f (%.2f, %.2f), pooled %.2f (%.2f, %.2f)", r, own, o1, o2, pooled, p1, p2)
+			t.Fatalf("run %d (swap %v): injected leak not found with its sign through the harness: own %.2f, pooled %.2f", r, swap, own, pooled)
 		}
 	}
 	_ = sink

@@ -105,15 +105,17 @@ func cropPooled(a, b []float64, keep float64) ([]float64, []float64) {
 //     distribution, identical classes then exceed |t| = 4.5 in a large share
 //     of runs, with a RANDOM sign (TestTimingDetectorBimodalNull). That makes
 //     random-vs-random controls look noisy although the machine is fine.
-//   - One pooled threshold has no such artifact, but a fixed threshold
-//     compresses a shift (at keep 0.5 a normal keeps ~36 % of it), so used
-//     alone it would miss small and rare leaks that maxAbsWelch finds
-//     (TestTimingDetectorSmallLeaks).
+//   - One pooled threshold has no such artifact for identically distributed
+//     classes, but a fixed threshold compresses a shift (at keep 0.5 a
+//     normal keeps ~36 % of it), so on heavy-tailed or quantised timings
+//     it alone misses leaks that maxAbsWelch finds
+//     (TestTimingDetectorOwnOnlyLeak).
 //
 // Hence: a leak (FAIL) is reported if EITHER statistic is beyond the bound in
-// every run with one sign (a random-sign artifact cannot do that: below
-// 1e-10 per path even at a 20 % per-run excursion rate), and the machine is
-// judged noisy on the POOLED control only (s8Verdict).
+// every run with one sign; the own-crop artifact has a random sign per run,
+// so it gets there with probability about 2(q/2)^10 for a per-run excursion
+// rate q (2e-10 at q = 0.2; about 1e-4 at q = 0.75, the worst case found).
+// The machine is judged noisy on the POOLED control only (s8Verdict).
 func maxAbsWelchPooled(a, b []float64) float64 {
 	best := 0.0
 	for _, keep := range []float64{0.5, 0.75, 0.9, 1} {
@@ -363,7 +365,7 @@ func TestConstantTimeStatistical(t *testing.T) {
 		}
 		// One line per path; "control t" is the pooled control that decides
 		// NOISY. The own-percentile values are reported for the record.
-		t.Logf("%-22s [%s] pooled t %s; control t %s; own-crop t %s; own-crop control t %s (bound 4.5, %d runs)",
+		t.Logf("%-22s [%s] pooled t %s; control t %s; own-crop t %s; own-crop ctl %s (bound 4.5, %d runs)",
 			op.name, kind, fmtTs(tp), fmtTs(cp), fmtTs(ts), fmtTs(cs), reps)
 		if op.diagnostic {
 			continue
@@ -375,6 +377,11 @@ func TestConstantTimeStatistical(t *testing.T) {
 		// rule uses both statistics and the noise rule the pooled one.
 		strict := os.Getenv("SILA_TIMING_REQUIRE_QUIET") == "1"
 		verdict, leak, noisy := s8Verdict(ts, tp, cp, samples, reps, strict)
+		if k := countAbove(cs, 4.5); k > reps/10 {
+			// Not used for NOISY (own-crop artifact); a pass then rests on the
+			// pooled control and on both statistics' power.
+			t.Logf("%-22s note: own-crop ctl beyond the bound in %d of %d runs (not used for NOISY)", op.name, k, reps)
+		}
 		t.Logf("%-22s verdict: %s", op.name, verdict)
 		if leak {
 			t.Errorf("%s: consistent timing difference between secret classes: own-crop t %s, pooled t %s (control %s)", op.name, fmtTs(ts), fmtTs(tp), fmtTs(cp))
@@ -470,11 +477,21 @@ func mixture(rng *rand.Rand, n int, slow, tick, shiftA float64) (a, b []float64)
 	return a, b
 }
 
+// skipUnderRace skips the statistical detector tests under -race: they test
+// statistics, not concurrency, and are ~5x slower there. They run in the
+// non-race test jobs.
+func skipUnderRace(t *testing.T) {
+	if raceEnabled {
+		t.Skip("statistical test; runs without -race")
+	}
+}
+
 // TestTimingDetectorBimodalNull is the false-positive control of the pooled
 // statistic, which decides NOISY: identical classes from a bimodal timing
 // distribution (slow share 50 / 25 / 10 %, mode boundaries at the crop
 // levels) must stay within the bound in every trial.
 func TestTimingDetectorBimodalNull(t *testing.T) {
+	skipUnderRace(t)
 	rng := rand.New(rand.NewSource(26))
 	for _, slow := range []float64{0.5, 0.25, 0.1} {
 		for trial := 0; trial < 8; trial++ {
@@ -492,6 +509,7 @@ func TestTimingDetectorBimodalNull(t *testing.T) {
 // approved statistic), while its sign is random, so it cannot produce a
 // FAIL (10 runs, one sign).
 func TestTimingDetectorOwnCropArtifact(t *testing.T) {
+	skipUnderRace(t)
 	rng := rand.New(rand.NewSource(26))
 	worst := 0.0
 	for trial := 0; trial < 8; trial++ {
@@ -502,6 +520,24 @@ func TestTimingDetectorOwnCropArtifact(t *testing.T) {
 		t.Fatalf("expected the own-percentile artifact on identical bimodal data, max |t| = %.2f", worst)
 	}
 	t.Logf("own-percentile crop on identical data: max |t| = %.2f (pooled stays within the bound)", worst)
+	// The design relies on the artifact's sign being random per run: 10
+	// counterbalanced null runs show both signs and never make a FAIL.
+	own, pooled := runs10(rng, 200000, 0.5, 0, 0)
+	_, ctl := runs10(rng, 200000, 0.5, 0, 0)
+	pos, neg := 0, 0
+	for _, v := range own {
+		if v > 0 {
+			pos++
+		} else {
+			neg++
+		}
+	}
+	if pos == 0 || neg == 0 {
+		t.Fatalf("null own-crop runs all of one sign: %s", fmtTs(own))
+	}
+	if v, leak, _ := s8Verdict(own, pooled, ctl, 1000000, 10, true); leak {
+		t.Fatalf("null data gave a leak verdict %q (own %s, pooled %s)", v, fmtTs(own), fmtTs(pooled))
+	}
 }
 
 // runs10 returns 10 counterbalanced run values ((t(a,b) - t(b,a)) / 2) of
@@ -521,6 +557,7 @@ func runs10(rng *rand.Rand, n int, slow, tick, shift float64) (own, pooled []flo
 // must make the verdict FAIL with a quiet control, end to end through
 // counterbalanced runs and s8Verdict.
 func TestTimingDetectorSmallLeaks(t *testing.T) {
+	skipUnderRace(t)
 	rng := rand.New(rand.NewSource(28))
 	own, pooled := runs10(rng, 200000, 0, 7.5, 2)
 	_, quietControl := runs10(rng, 200000, 0, 7.5, 0)
@@ -546,6 +583,57 @@ func TestTimingDetectorSmallLeaks(t *testing.T) {
 	}
 }
 
+// heavyTail is a unimodal timing with a 5 % exponential tail (interrupts),
+// read by a 1 ns timer; shiftA is added to class a only.
+func heavyTail(rng *rand.Rand, n int, shiftA float64) (a, b []float64) {
+	for i := 0; i < n; i++ {
+		v := 10000 + rng.NormFloat64()*50
+		if rng.Float64() < 0.05 {
+			v += rng.ExpFloat64() * 200
+		}
+		class := rng.Intn(2)
+		if class == 0 {
+			v += shiftA
+		}
+		v = math.Round(v)
+		if class == 0 {
+			a = append(a, v)
+		} else {
+			b = append(b, v)
+		}
+	}
+	return a, b
+}
+
+// TestTimingDetectorOwnOnlyLeak: a 1.2 ns leak on heavy-tailed timings is
+// beyond the bound in all 10 runs for the own-percentile statistic but not
+// for the pooled one, so the FAIL depends on the own-crop branch of the
+// rule: pooled alone would hide this leak.
+func TestTimingDetectorOwnOnlyLeak(t *testing.T) {
+	skipUnderRace(t)
+	rng := rand.New(rand.NewSource(31))
+	var own, pooled []float64
+	for r := 0; r < 10; r++ {
+		a1, b1 := heavyTail(rng, 200000, 1.2)
+		b2, a2 := heavyTail(rng, 200000, 1.2) // swapped order: leaky class second
+		own = append(own, (maxAbsWelch(a1, b1)-maxAbsWelch(a2, b2))/2)
+		pooled = append(pooled, (maxAbsWelchPooled(a1, b1)-maxAbsWelchPooled(a2, b2))/2)
+	}
+	if !(minAbs(own) > 4.5 && sameSigns(own)) {
+		t.Fatalf("own-crop statistic did not detect the leak: %s", fmtTs(own))
+	}
+	if minAbs(pooled) > 4.5 && sameSigns(pooled) {
+		t.Fatalf("pooled statistic also detected it (%s): the case no longer discriminates", fmtTs(pooled))
+	}
+	quiet := []float64{0.3, -1.2, 2.0, -0.4, 1.1, 0.9, -2.2, 0.1, 1.5, -0.7}
+	if v, _, _ := s8Verdict(own, pooled, quiet, 1000000, 10, true); !strings.HasPrefix(v, "FAIL") {
+		t.Fatalf("verdict %q, want FAIL (own %s, pooled %s)", v, fmtTs(own), fmtTs(pooled))
+	}
+	if v, _, _ := s8Verdict(pooled, pooled, quiet, 1000000, 10, true); strings.HasPrefix(v, "FAIL") {
+		t.Fatalf("pooled-only rule unexpectedly FAILs: %q", v)
+	}
+}
+
 // TestS8VerdictRules pins the decision rule of docs/SECP256K1-DEDICATED-TIMING.md §4.
 func TestS8VerdictRules(t *testing.T) {
 	q := []float64{0.3, -1.2, 2.0, -0.4, 1.1, 0.9, -2.2, 0.1, 1.5, -0.7}    // quiet
@@ -554,6 +642,7 @@ func TestS8VerdictRules(t *testing.T) {
 	one := []float64{0.3, -1.2, 9.0, -0.4, 1.1, 0.9, -2.2, 0.1, 1.5, -0.7}  // 1 of 10 beyond
 	two := []float64{0.3, -1.2, 9.0, -0.4, 1.1, -5.0, -2.2, 0.1, 1.5, -0.7} // 2 of 10 beyond
 	edge := []float64{4.5, 4.5, 4.5, 4.5, 4.5, 4.5, 4.5, 4.5, 4.5, 4.5}     // exactly the bound
+	neg := []float64{-5.1, -6.3, -4.6, -8.0, -5.5, -4.9, -7.7, -5.0, -6.1, -4.51}
 	for _, c := range []struct {
 		name               string
 		tsOwn, tsPool, ctl []float64
@@ -572,6 +661,9 @@ func TestS8VerdictRules(t *testing.T) {
 		{"strict mode, fewer samples: TRIAL", q, q, q, 999999, 10, true, "TRIAL"},
 		{"strict mode, fewer runs: TRIAL", q[:9], q[:9], q[:9], 1000000, 9, true, "TRIAL"},
 		{"non-strict, fewer samples: pass", q, q, q, 20000, 3, false, "pass"},
+		{"all-negative leak is a leak", neg, q, q, 1000000, 10, true, "FAIL"},
+		{"fewer than 10 runs: any control excursion is NOISY", q[:3], q[:3], one[:3], 20000, 3, false, "NOISY"},
+		{"own-crop-only leak with noisy control: INCONCLUSIVE", pos, q, two, 1000000, 10, true, "INCONCLUSIVE"},
 	} {
 		v, _, _ := s8Verdict(c.tsOwn, c.tsPool, c.ctl, c.samples, c.reps, c.strict)
 		if !strings.HasPrefix(v, c.want) {

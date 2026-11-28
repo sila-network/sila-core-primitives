@@ -49,12 +49,23 @@ turbo, isolated CPUs.
 The script measures only the production paths: masked inverse, masked k·G,
 Sign and PublicKey. For each, it compares tiny secrets with random ones
 (the test) and two random sets (the control), each counterbalanced in class
-order, and prints one t value per run:
+order, and prints one t value per run for two statistics computed from the
+same samples:
 
 ```
-Sign  [production] t [ … 10 values … ]; control t [ … 10 values … ]
+Sign  [production] pooled t [ … 10 … ]; control t [ … 10 … ]; own-crop t [ … 10 … ]; own-crop ctl [ … 10 … ] (bound 4.5, 10 runs)
 Sign  verdict: pass | FAIL | NOISY | INCONCLUSIVE | TRIAL
 ```
+
+- **pooled**: both classes cropped at one threshold taken from their pooled
+  samples (as dudect does). Its control (`control t`) decides NOISY.
+- **own-crop**: each class cropped at its own percentile. It keeps a
+  location shift intact, so it is the more sensitive leak detector, but its
+  threshold is a random, class-specific quantity that Welch's variance
+  ignores: on multimodal or tick-quantised timings it exceeds ±4.5 on
+  identical classes with a random sign (both Vultr AMD runs of 2026-11-26
+  were NOISY for this reason). Its control is printed for the record only;
+  a note is logged when it has more than 1 of 10 values beyond ±4.5.
 
 The verdict applies the table below. The script runs in strict mode
 (`SILA_TIMING_REQUIRE_QUIET=1`): a noisy control makes the command fail,
@@ -67,10 +78,16 @@ Per machine and per path:
 
 | Outcome | Meaning |
 |---|---|
-| The test does **not** have all 10 values beyond ±4.5 with one sign, **and** the control is within ±4.5 in at least 9 of 10 runs | **pass** for that path on that machine |
-| The test has all 10 values beyond ±4.5 with one sign, and the control passes | **fail** — a secret-dependent timing difference; S-8 stays open and the result goes to the developers |
-| The control has more than 1 of 10 values beyond ±4.5 | **machine too noisy** — the run does not count; fix the preparation and repeat |
-| The test and the control fail together with the same sign | a measurement problem, not a leak; repeat after preparation |
+| **Neither** test statistic (pooled, own-crop) has all 10 values beyond ±4.5 with one sign, **and** the pooled control is within ±4.5 in at least 9 of 10 runs | **pass** for that path on that machine |
+| **Either** test statistic has all 10 values beyond ±4.5 with one sign, and the pooled control passes | **fail** — a secret-dependent timing difference; S-8 stays open and the result goes to the developers |
+| The pooled control has more than 1 of 10 values beyond ±4.5 | **machine too noisy** — the run does not count; fix the preparation and repeat |
+| A test statistic fails as above **and** the pooled control has more than 1 of 10 values beyond ±4.5 (the sign is not compared) | INCONCLUSIVE: a measurement problem, not a verdict; repeat after preparation |
+
+Why either statistic for **fail**: the own-crop artifact has a random sign
+per run, so it reaches 10 of 10 runs with one sign with probability about
+2(q/2)^10 for a per-run excursion rate q (2e-10 at q = 0.2; about 1e-4 at
+q = 0.75, the worst case found), while a real difference has a consistent
+sign. A pass rests on both statistics' power and on the pooled control.
 
 The command exits non-zero on a **fail** and, in the script's strict mode,
 also on a **noisy** machine; check the verdict lines in either case.

@@ -74,7 +74,11 @@ jobs:
           git diff --exit-code -- keccak/
 
       - name: Short fuzz
-        run: go test -run '^$' -fuzz FuzzSum256 -fuzztime 30s ./keccak
+        # An execution count, as for secp256k1 below: a 30 s duration ended a
+        # PR #3 run with a spurious "context deadline exceeded" after the
+        # workers stalled. 1,000,000 executions is at least what 30 s gives on
+        # these runners (~26,000/s); "timeout" still fails a genuine hang.
+        run: timeout 900 go test -run '^$' -fuzz FuzzSum256 -fuzztime 1000000x ./keccak
 
       - name: Short fuzz (secp256k1)
         run: |

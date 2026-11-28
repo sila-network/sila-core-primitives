@@ -13,6 +13,7 @@ import (
 	"strings"
 	"testing"
 	"time"
+	"unsafe"
 )
 
 // Statistical timing check in the style of "dudect" (Reparaz, Balasch,
@@ -219,24 +220,47 @@ func fmtTs(ts []float64) string {
 
 // sampleClasses interleaves the two classes at random. For each sample,
 // load (not timed) copies the class's secret into the fixed input
-// variable, then run (timed) executes the operation on it. Keeping the
-// copy out of the timed region removes any effect of where each class's
-// values are stored in memory.
+// variable, then run (timed) executes the operation on it. The loaders of
+// TestConstantTimeStatistical (interleavedLoader) read both classes from
+// one array through one code path, so only the secret value differs.
 func sampleClasses(samples int, load func(class, i int), run func()) (a, b []float64) {
 	rng := rand.New(rand.NewSource(time.Now().UnixNano()))
+	// Result buffers are allocated before sampling and the result slot is
+	// selected by index: no allocation, slice growth or branch on the class
+	// happens while sampling (AMD64 run 4 and diagnostics 1-2, 2026-11-28:
+	// a class-independent harness bias in one measurement that the
+	// counterbalancing could not cancel).
+	var buf [2][]float64
+	buf[0], buf[1] = make([]float64, samples), make([]float64, samples)
+	var cnt [2]int
 	for i := 0; i < samples; i++ {
 		class := rng.Intn(2)
 		load(class, i)
 		start := time.Now()
 		run()
 		d := float64(time.Since(start).Nanoseconds())
-		if class == 0 {
-			a = append(a, d)
-		} else {
-			b = append(b, d)
-		}
+		buf[class][cnt[class]] = d
+		cnt[class]++
 	}
-	return a, b
+	return buf[0][:cnt[0]], buf[1][:cnt[1]]
+}
+
+func interleavedLoader(x, y []scalar, kx, ky []PrivateKey, rng *rand.Rand, load func(*scalar, *PrivateKey)) func(class, i int) {
+	n := len(x)
+	vs := make([]scalar, 2*n)
+	ks := make([]PrivateKey, 2*n)
+	slot := make([]int, 2*n)
+	perm := rng.Perm(2 * n)
+	for i := 0; i < n; i++ {
+		sx, sy := perm[2*i], perm[2*i+1]
+		vs[sx], ks[sx] = x[i], kx[i]
+		vs[sy], ks[sy] = y[i], ky[i]
+		slot[2*i], slot[2*i+1] = sx, sy
+	}
+	return func(class, i int) {
+		j := slot[2*(i%n)+class]
+		load(&vs[j], &ks[j])
+	}
 }
 
 func TestConstantTimeStatistical(t *testing.T) {
@@ -350,28 +374,48 @@ func TestConstantTimeStatistical(t *testing.T) {
 			}
 			ka, kb, kc := mkKeys(a), mkKeys(b), mkKeys(c)
 			keysOf := map[*scalar][]PrivateKey{&a[0]: ka, &b[0]: kb, &c[0]: kc}
+			// pair stores the two classes' secrets and keys in ONE array, at
+			// slots drawn at random (independently of the classes), and
+			// selects the slot by index, without a branch on the class.
+			// Together with the preallocated result buffers of sampleClasses
+			// and the random order below, no element of the harness differs
+			// between the classes except the secret value. Reason: on AMD64
+			// (run 4 and lab diagnostics 1-2, 2026-11-28) the previous
+			// harness showed a bias between two sets of random keys in one
+			// measurement at a reproducible position of the sequence, with
+			// the same sign in every run, while the same keys measured in the
+			// other order were within the bound: a harness effect, not a
+			// value dependence. Its exact mechanism was not identified, so
+			// every class-specific element was removed.
 			pair := func(x, y []scalar) func(class, i int) {
-				kx, ky := keysOf[&x[0]], keysOf[&y[0]]
-				return func(class, i int) {
-					if class == 0 {
-						loadScalar(&x[i%256], &kx[i%256])
-					} else {
-						loadScalar(&y[i%256], &ky[i%256])
-					}
-				}
+				return interleavedLoader(x, y, keysOf[&x[0]], keysOf[&y[0]], rng, loadScalar)
 			}
 			// Counterbalanced: each comparison is measured in both class
 			// orders. A positional bias of the harness (the first class of a
 			// pair consistently slower or faster, seen on some runners in
 			// both the tests and the random-vs-random controls) has the same
 			// sign in both orders and cancels in the half-difference; a real
-			// value-dependent difference changes sign and is kept.
-			t1o, t1p := measureClassesBoth(samples, pair(a, b), op.run)
-			t2o, t2p := measureClassesBoth(samples, pair(b, a), op.run)
-			c1o, c1p := measureClassesBoth(samples, pair(c, b), op.run)
-			c2o, c2p := measureClassesBoth(samples, pair(b, c), op.run)
-			ts, tp = append(ts, (t1o-t2o)/2), append(tp, (t1p-t2p)/2)
-			cs, cp = append(cs, (c1o-c2o)/2), append(cp, (c1p-c2p)/2)
+			// value-dependent difference changes sign and is kept. Which
+			// order is measured first is drawn at random in every run, so a
+			// drift of the positional bias over time cannot give the
+			// half-difference a consistent sign.
+			both := func(x, y []scalar) (own, pooled float64) {
+				first, second := pair(x, y), pair(y, x)
+				swap := rng.Intn(2) == 1
+				if swap {
+					first, second = second, first
+				}
+				o1, p1 := measureClassesBoth(samples, first, op.run)
+				o2, p2 := measureClassesBoth(samples, second, op.run)
+				if swap {
+					o1, o2, p1, p2 = o2, o1, p2, p1
+				}
+				return (o1 - o2) / 2, (p1 - p2) / 2
+			}
+			to, tpo := both(a, b)
+			co, cpo := both(c, b)
+			ts, tp = append(ts, to), append(tp, tpo)
+			cs, cp = append(cs, co), append(cp, cpo)
 		}
 		kind := "production"
 		if op.diagnostic {
@@ -752,4 +796,100 @@ func TestS8VerdictRules(t *testing.T) {
 			t.Errorf("%s: verdict %q, want %s", c.name, v, c.want)
 		}
 	}
+}
+
+// TestInterleavedLoaderLayout checks the measurement layout itself: every
+// (class, i) loads exactly x[i] or y[i] with its key, both classes are
+// stored in one array, and the slots of a class are not a fixed pattern
+// (they come from a random permutation).
+func TestInterleavedLoaderLayout(t *testing.T) {
+	rng := rand.New(rand.NewSource(1))
+	n := 256
+	x, y := make([]scalar, n), make([]scalar, n)
+	kx, ky := make([]PrivateKey, n), make([]PrivateKey, n)
+	for i := 0; i < n; i++ {
+		x[i] = scalarFromBig(big.NewInt(int64(1000 + i)))
+		y[i] = scalarFromBig(big.NewInt(int64(5000 + i)))
+		kx[i].c1[0], ky[i].c1[0] = uint64(1000+i), uint64(5000+i)
+	}
+	var got scalar
+	var gotKey PrivateKey
+	var addrs [2][]uintptr
+	l := interleavedLoader(x, y, kx, ky, rng, func(s *scalar, k *PrivateKey) {
+		got, gotKey = *s, *k
+		addrs[0] = append(addrs[0], uintptr(unsafe.Pointer(s)))
+	})
+	evenSlots := 0
+	var lo, hi uintptr = ^uintptr(0), 0
+	for class := 0; class < 2; class++ {
+		for i := 0; i < 2*n; i++ {
+			l(class, i)
+			want, wantKey := x[i%n], uint64(1000+i%n)
+			if class == 1 {
+				want, wantKey = y[i%n], uint64(5000+i%n)
+			}
+			if got != want || gotKey.c1[0] != wantKey {
+				t.Fatalf("class %d, i %d: wrong secret loaded", class, i)
+			}
+			a := addrs[0][len(addrs[0])-1]
+			if a < lo {
+				lo = a
+			}
+			if a > hi {
+				hi = a
+			}
+			if class == 0 && i < n && ((a-addrs[0][0])/unsafe.Sizeof(scalar{}))%2 == 0 {
+				evenSlots++
+			}
+		}
+	}
+	if span := (hi - lo) / unsafe.Sizeof(scalar{}); span >= uintptr(2*n) {
+		t.Fatalf("classes are not in one array of %d entries (span %d)", 2*n, span)
+	}
+	// A fixed even/odd split would give 0 or 256; a random permutation
+	// gives about half (Binomial(256, 1/2): outside 80..176 has p < 1e-9).
+	if evenSlots < 80 || evenSlots > 176 {
+		t.Fatalf("class-0 slots look like a fixed pattern (%d of %d on even offsets)", evenSlots, n)
+	}
+}
+
+// TestTimingHarnessDetectsInjectedLeak is the positive control of the
+// measurement harness: an operation whose time depends on the secret (an
+// injected extra loop for tiny secrets, class a) must be found through the
+// interleaved loader and the randomised counterbalanced order, with the
+// same sign in both orders, by both statistics. The negative control is the
+// random-vs-random control of TestConstantTimeStatistical on the dedicated
+// machine (and TestTimingDetectorBimodalNull for the statistic).
+func TestTimingHarnessDetectsInjectedLeak(t *testing.T) {
+	skipUnderRace(t)
+	rng := rand.New(rand.NewSource(7))
+	a, b := make([]scalar, 256), make([]scalar, 256)
+	for i := range a {
+		a[i] = scalarFromBig(big.NewInt(int64(rng.Intn(255) + 1)))
+		b[i] = scalarFromBig(new(big.Int).Mod(new(big.Int).SetBytes(randBytes(rng)), bigN))
+	}
+	var in scalar
+	load := func(s *scalar, _ *PrivateKey) { in = *s }
+	var sink fieldElement
+	ys := fieldFromRand(rng)
+	op := func() {
+		x := fieldElement{v: in.v}
+		n := 16
+		if in.canonical()[3] == 0 { // injected leak: tiny secrets do 4x the work
+			n = 64
+		}
+		for i := 0; i < n; i++ {
+			sink.mul(&x, &ys)
+		}
+	}
+	keys := make([]PrivateKey, 256)
+	for r := 0; r < 3; r++ {
+		o1, p1 := measureClassesBoth(20000, interleavedLoader(a, b, keys, keys, rng, load), op)
+		o2, p2 := measureClassesBoth(20000, interleavedLoader(b, a, keys, keys, rng, load), op)
+		own, pooled := (o1-o2)/2, (p1-p2)/2
+		if !(own > 4.5 && pooled > 4.5) {
+			t.Fatalf("run %d: injected leak not found through the harness: own %.2f (%.2f, %.2f), pooled %.2f (%.2f, %.2f)", r, own, o1, o2, pooled, p1, p2)
+		}
+	}
+	_ = sink
 }

@@ -68,6 +68,13 @@ Sign  verdict: pass | FAIL | NOISY | INCONCLUSIVE | TRIAL
   blocks an own-crop **fail** (see below), and a note is logged when it has
   more than 1 of 10 values beyond ±4.5.
 
+**Harness.** Within one measurement, nothing in the harness differs between the two classes except the secret value:
+- the secrets and keys of both classes sit in **one array**, at slots drawn at random independently of the class, and are selected by index, with no branch on the class;
+- the result buffers are allocated before sampling, so no allocation or slice growth happens while timing;
+- which of the two counterbalanced orders is measured first is drawn at random in every run.
+
+Reason: on AMD64 (Vultr run 4 and lab diagnostics 1–2, 2026-11-28), the previous harness showed a bias between two sets of random keys. It appeared in one measurement at a reproducible position of the sequence, with the same sign in every run, and the counterbalancing could not cancel it. The same keys measured in the other order stayed within the bound, so this was a harness effect, not a value dependence. Its exact mechanism was not identified, so every class-specific element was removed. `TestTimingHarnessDetectsInjectedLeak` and `TestInterleavedLoaderLayout` check that a secret-dependent timing is still found through this harness and that the layout is as described. In the lab, the harness detected an injected leak of about 1.5 % of the operation in 20 of 20 runs, the same as the previous harness.
+
 The verdict applies the table below. The script runs in strict mode
 (`SILA_TIMING_REQUIRE_QUIET=1`): a noisy control makes the command fail,
 and a run below 1,000,000 samples × 10 runs is reported as TRIAL, which

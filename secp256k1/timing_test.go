@@ -63,11 +63,88 @@ func crop(x []float64, keep float64) []float64 {
 	return out
 }
 
-// measureClassesSigned returns the Welch t statistic with the largest
-// magnitude over the cropping levels, keeping its sign (a's mean minus b's).
-func measureClassesSigned(samples int, load func(class, i int), run func()) float64 {
+// measureClassesBoth returns, from the SAME samples, the statistic with each
+// class cropped at its own percentile (maxAbsWelch) and with one pooled
+// threshold (maxAbsWelchPooled).
+func measureClassesBoth(samples int, load func(class, i int), run func()) (own, pooled float64) {
 	a, b := sampleClasses(samples, load, run)
-	return maxAbsWelch(a, b)
+	return maxAbsWelch(a, b), maxAbsWelchPooled(a, b)
+}
+
+// cropPooled keeps, in both classes, the samples at or below the
+// keep-percentile of the two classes together (as dudect does). keep >= 1
+// keeps everything.
+func cropPooled(a, b []float64, keep float64) ([]float64, []float64) {
+	if keep >= 1 {
+		return append([]float64(nil), a...), append([]float64(nil), b...)
+	}
+	s := append(append([]float64(nil), a...), b...)
+	sort.Float64s(s)
+	limit := s[int(float64(len(s))*keep)]
+	x, y := a[:0:0], b[:0:0]
+	for _, v := range a {
+		if v <= limit {
+			x = append(x, v)
+		}
+	}
+	for _, v := range b {
+		if v <= limit {
+			y = append(y, v)
+		}
+	}
+	return x, y
+}
+
+// maxAbsWelchPooled is maxAbsWelch with one crop threshold for both classes.
+//
+// Why both statistics are used (secp256k1 S-8, Vultr runs 2026-11-26):
+//   - Cropping each class at its own percentile (maxAbsWelch) keeps a
+//     location shift intact, so it is the more sensitive leak detector, but
+//     its threshold is a random, class-specific quantity that Welch's
+//     variance ignores. With a multimodal or tick-quantised timing
+//     distribution, identical classes then exceed |t| = 4.5 in a large share
+//     of runs, with a RANDOM sign (TestTimingDetectorBimodalNull). That makes
+//     random-vs-random controls look noisy although the machine is fine.
+//   - One pooled threshold has no such artifact, but a fixed threshold
+//     compresses a shift (at keep 0.5 a normal keeps ~36 % of it), so used
+//     alone it would miss small and rare leaks that maxAbsWelch finds
+//     (TestTimingDetectorSmallLeaks).
+//
+// Hence: a leak (FAIL) is reported if EITHER statistic is beyond the bound in
+// every run with one sign (a random-sign artifact cannot do that: below
+// 1e-10 per path even at a 20 % per-run excursion rate), and the machine is
+// judged noisy on the POOLED control only (s8Verdict).
+func maxAbsWelchPooled(a, b []float64) float64 {
+	best := 0.0
+	for _, keep := range []float64{0.5, 0.75, 0.9, 1} {
+		tv := welchT(cropPooled(a, b, keep))
+		if math.Abs(tv) > math.Abs(best) {
+			best = tv
+		}
+	}
+	return best
+}
+
+// s8Verdict applies docs/SECP256K1-DEDICATED-TIMING.md §4 to one production
+// path: tsOwn/tsPooled are the test runs, csPooled the random-vs-random
+// control runs (pooled statistic). Bound 4.5; FAIL = all runs beyond the
+// bound with one sign; NOISY = more than 1 run in 10 of the control beyond
+// the bound; TRIAL = below 1,000,000 samples x 10 runs in strict mode.
+func s8Verdict(tsOwn, tsPooled, csPooled []float64, samples, reps int, strict bool) (verdict string, leak, noisy bool) {
+	leak = (minAbs(tsOwn) > 4.5 && sameSigns(tsOwn)) || (minAbs(tsPooled) > 4.5 && sameSigns(tsPooled))
+	noisy = countAbove(csPooled, 4.5) > reps/10
+	verdict = "pass"
+	switch {
+	case leak && noisy:
+		verdict = "INCONCLUSIVE (test and control both beyond the bound; repeat after preparation)"
+	case leak:
+		verdict = "FAIL (secret-dependent timing difference)"
+	case noisy:
+		verdict = "NOISY (control beyond the bound; the result does not count)"
+	case strict && (samples < 1000000 || reps < 10):
+		verdict = "TRIAL (below the required 1,000,000 samples x 10 runs; does not count)"
+	}
+	return verdict, leak, noisy
 }
 
 // maxAbsWelch returns the Welch t statistic with the largest magnitude
@@ -245,7 +322,7 @@ func TestConstantTimeStatistical(t *testing.T) {
 		if op.diagnostic && os.Getenv("SILA_TIMING_PRODUCTION_ONLY") == "1" {
 			continue
 		}
-		var ts, cs []float64
+		var ts, cs, tp, cp []float64 // own-percentile and pooled crop, same samples
 		for r := 0; r < reps; r++ {
 			rng := rand.New(rand.NewSource(seed + int64(r)))
 			// a: tiny secrets (1..255); b, c: uniformly random secrets.
@@ -273,45 +350,39 @@ func TestConstantTimeStatistical(t *testing.T) {
 			// both the tests and the random-vs-random controls) has the same
 			// sign in both orders and cancels in the half-difference; a real
 			// value-dependent difference changes sign and is kept.
-			ts = append(ts, (measureClassesSigned(samples, pair(a, b), op.run)-
-				measureClassesSigned(samples, pair(b, a), op.run))/2)
-			cs = append(cs, (measureClassesSigned(samples, pair(c, b), op.run)-
-				measureClassesSigned(samples, pair(b, c), op.run))/2)
+			t1o, t1p := measureClassesBoth(samples, pair(a, b), op.run)
+			t2o, t2p := measureClassesBoth(samples, pair(b, a), op.run)
+			c1o, c1p := measureClassesBoth(samples, pair(c, b), op.run)
+			c2o, c2p := measureClassesBoth(samples, pair(b, c), op.run)
+			ts, tp = append(ts, (t1o-t2o)/2), append(tp, (t1p-t2p)/2)
+			cs, cp = append(cs, (c1o-c2o)/2), append(cp, (c1p-c2p)/2)
 		}
-		minT, sameSign := minAbs(ts), sameSigns(ts)
 		kind := "production"
 		if op.diagnostic {
 			kind = "diagnostic"
 		}
-		t.Logf("%-22s [%s] t %s; control t %s (bound 4.5, %d runs)", op.name, kind, fmtTs(ts), fmtTs(cs), reps)
+		// One line per path; "control t" is the pooled control that decides
+		// NOISY. The own-percentile values are reported for the record.
+		t.Logf("%-22s [%s] pooled t %s; control t %s; own-crop t %s; own-crop control t %s (bound 4.5, %d runs)",
+			op.name, kind, fmtTs(tp), fmtTs(cp), fmtTs(ts), fmtTs(cs), reps)
 		if op.diagnostic {
 			continue
 		}
 		// Verdict per production path (docs/SECP256K1-DEDICATED-TIMING.md
 		// §4): the control must stay within the bound in all but at most
 		// one run in ten; otherwise the machine is too noisy and the
-		// result does not count.
-		leak := minT > 4.5 && sameSign
-		noisy := countAbove(cs, 4.5) > reps/10
-		verdict := "pass"
-		switch {
-		case leak && noisy:
-			verdict = "INCONCLUSIVE (test and control both beyond the bound; repeat after preparation)"
-		case leak:
-			verdict = "FAIL (secret-dependent timing difference)"
-		case noisy:
-			verdict = "NOISY (control beyond the bound; the result does not count)"
-		case os.Getenv("SILA_TIMING_REQUIRE_QUIET") == "1" && (samples < 1000000 || reps < 10):
-			verdict = "TRIAL (below the required 1,000,000 samples x 10 runs; does not count)"
-		}
+		// result does not count. See maxAbsWelchPooled for why the leak
+		// rule uses both statistics and the noise rule the pooled one.
+		strict := os.Getenv("SILA_TIMING_REQUIRE_QUIET") == "1"
+		verdict, leak, noisy := s8Verdict(ts, tp, cp, samples, reps, strict)
 		t.Logf("%-22s verdict: %s", op.name, verdict)
 		if leak {
-			t.Errorf("%s: consistent timing difference between secret classes, min |t| = %.2f (control %s)", op.name, minT, fmtTs(cs))
+			t.Errorf("%s: consistent timing difference between secret classes: own-crop t %s, pooled t %s (control %s)", op.name, fmtTs(ts), fmtTs(tp), fmtTs(cp))
 		}
-		if noisy && os.Getenv("SILA_TIMING_REQUIRE_QUIET") == "1" {
+		if noisy && strict {
 			// Dedicated-hardware mode: a noisy machine must not produce a
 			// passing run.
-			t.Errorf("%s: machine too noisy, control t %s; the result does not count", op.name, fmtTs(cs))
+			t.Errorf("%s: machine too noisy, control t %s; the result does not count", op.name, fmtTs(cp))
 		}
 	}
 	_ = sink
@@ -367,5 +438,144 @@ func TestTimingDetectorTailLeak(t *testing.T) {
 	}
 	if v := math.Abs(maxAbsWelch(c, b)); v > 4.5 {
 		t.Fatalf("false positive on identical distributions: |t| = %.2f", v)
+	}
+}
+
+// mixture draws n interleaved samples per class pair from one timing model:
+// a fast mode (mean 36000 ns, sd 300) and a slow mode (40000 ns) holding the
+// share slow; or, with tick > 0, an arm64-like timer: 14560 ns, sd 40,
+// quantised to tick ns (as measured on GitHub arm64 runners for masked k·G).
+// shiftA is added to class a only (0 = no difference).
+func mixture(rng *rand.Rand, n int, slow, tick, shiftA float64) (a, b []float64) {
+	for i := 0; i < n; i++ {
+		v := 36000 + rng.NormFloat64()*300
+		if tick > 0 {
+			v = 14560 + rng.NormFloat64()*40
+		} else if rng.Float64() < slow {
+			v = 40000 + rng.NormFloat64()*300
+		}
+		class := rng.Intn(2)
+		if class == 0 {
+			v += shiftA
+		}
+		if tick > 0 {
+			v = math.Round(v/tick) * tick
+		}
+		if class == 0 {
+			a = append(a, v)
+		} else {
+			b = append(b, v)
+		}
+	}
+	return a, b
+}
+
+// TestTimingDetectorBimodalNull is the false-positive control of the pooled
+// statistic, which decides NOISY: identical classes from a bimodal timing
+// distribution (slow share 50 / 25 / 10 %, mode boundaries at the crop
+// levels) must stay within the bound in every trial.
+func TestTimingDetectorBimodalNull(t *testing.T) {
+	rng := rand.New(rand.NewSource(26))
+	for _, slow := range []float64{0.5, 0.25, 0.1} {
+		for trial := 0; trial < 8; trial++ {
+			a, b := mixture(rng, 200000, slow, 0, 0)
+			if v := maxAbsWelchPooled(a, b); math.Abs(v) > 4.5 {
+				t.Fatalf("slow share %.2f, trial %d: pooled false positive |t| = %.2f", slow, trial, math.Abs(v))
+			}
+		}
+	}
+}
+
+// TestTimingDetectorOwnCropArtifact records why NOISY is not judged on the
+// own-percentile statistic: on the same identical bimodal data it exceeds
+// the bound (seed 26, slow share 0.5: |t| = 8.19 in trial 4 with the
+// approved statistic), while its sign is random, so it cannot produce a
+// FAIL (10 runs, one sign).
+func TestTimingDetectorOwnCropArtifact(t *testing.T) {
+	rng := rand.New(rand.NewSource(26))
+	worst := 0.0
+	for trial := 0; trial < 8; trial++ {
+		a, b := mixture(rng, 200000, 0.5, 0, 0)
+		worst = math.Max(worst, math.Abs(maxAbsWelch(a, b)))
+	}
+	if worst <= 4.5 {
+		t.Fatalf("expected the own-percentile artifact on identical bimodal data, max |t| = %.2f", worst)
+	}
+	t.Logf("own-percentile crop on identical data: max |t| = %.2f (pooled stays within the bound)", worst)
+}
+
+// runs10 returns 10 counterbalanced run values ((t(a,b) - t(b,a)) / 2) of
+// both statistics for a leak of shift ns on class a.
+func runs10(rng *rand.Rand, n int, slow, tick, shift float64) (own, pooled []float64) {
+	for r := 0; r < 10; r++ {
+		a1, b1 := mixture(rng, n, slow, tick, shift)
+		b2, a2 := mixture(rng, n, slow, tick, shift) // swapped order: leaky class second
+		own = append(own, (maxAbsWelch(a1, b1)-maxAbsWelch(a2, b2))/2)
+		pooled = append(pooled, (maxAbsWelchPooled(a1, b1)-maxAbsWelchPooled(a2, b2))/2)
+	}
+	return own, pooled
+}
+
+// TestTimingDetectorSmallLeaks: small leaks below the timer resolution
+// (2 ns on a 7.5 ns-tick timer, as on arm64) and on bimodal timings (10 ns)
+// must make the verdict FAIL with a quiet control, end to end through
+// counterbalanced runs and s8Verdict.
+func TestTimingDetectorSmallLeaks(t *testing.T) {
+	rng := rand.New(rand.NewSource(28))
+	own, pooled := runs10(rng, 200000, 0, 7.5, 2)
+	_, quietControl := runs10(rng, 200000, 0, 7.5, 0)
+	if v, _, _ := s8Verdict(own, pooled, quietControl, 1000000, 10, true); !strings.HasPrefix(v, "FAIL") {
+		t.Fatalf("2 ns leak on a 7.5 ns tick: verdict %q (own %s, pooled %s, control %s)", v, fmtTs(own), fmtTs(pooled), fmtTs(quietControl))
+	}
+	own, pooled = runs10(rng, 200000, 0.25, 0, 10)
+	if v, _, _ := s8Verdict(own, pooled, quietControl, 1000000, 10, true); !strings.HasPrefix(v, "FAIL") {
+		t.Fatalf("10 ns leak on bimodal timings: verdict %q (own %s, pooled %s)", v, fmtTs(own), fmtTs(pooled))
+	}
+	// A 5 % tail leak (TestTimingDetectorTailLeak) is visible uncropped,
+	// identically for both statistics.
+	rng2 := rand.New(rand.NewSource(5))
+	a, b := make([]float64, 10000), make([]float64, 10000)
+	for i := range a {
+		a[i], b[i] = 1000+rng2.NormFloat64()*10, 1000+rng2.NormFloat64()*10
+		if i%20 == 0 {
+			a[i] += 300
+		}
+	}
+	if v := math.Abs(maxAbsWelchPooled(a, b)); v <= 4.5 {
+		t.Fatalf("tail-only leak not detected by the pooled statistic: |t| = %.2f", v)
+	}
+}
+
+// TestS8VerdictRules pins the decision rule of docs/SECP256K1-DEDICATED-TIMING.md §4.
+func TestS8VerdictRules(t *testing.T) {
+	q := []float64{0.3, -1.2, 2.0, -0.4, 1.1, 0.9, -2.2, 0.1, 1.5, -0.7}    // quiet
+	pos := []float64{5.1, 6.3, 4.6, 8.0, 5.5, 4.9, 7.7, 5.0, 6.1, 4.51}     // all beyond, one sign
+	mixed := []float64{5.1, -6.3, 4.6, 8.0, 5.5, 4.9, 7.7, 5.0, 6.1, 4.51}  // beyond, mixed signs
+	one := []float64{0.3, -1.2, 9.0, -0.4, 1.1, 0.9, -2.2, 0.1, 1.5, -0.7}  // 1 of 10 beyond
+	two := []float64{0.3, -1.2, 9.0, -0.4, 1.1, -5.0, -2.2, 0.1, 1.5, -0.7} // 2 of 10 beyond
+	edge := []float64{4.5, 4.5, 4.5, 4.5, 4.5, 4.5, 4.5, 4.5, 4.5, 4.5}     // exactly the bound
+	for _, c := range []struct {
+		name               string
+		tsOwn, tsPool, ctl []float64
+		samples, reps      int
+		strict             bool
+		want               string
+	}{
+		{"quiet", q, q, q, 1000000, 10, true, "pass"},
+		{"leak on own-percentile statistic only", pos, q, q, 1000000, 10, true, "FAIL"},
+		{"leak on pooled statistic only", q, pos, q, 1000000, 10, true, "FAIL"},
+		{"mixed signs are not a leak", mixed, mixed, q, 1000000, 10, true, "pass"},
+		{"exactly 4.5 is not beyond", edge, edge, q, 1000000, 10, true, "pass"},
+		{"1 of 10 control runs beyond is tolerated", q, q, one, 1000000, 10, true, "pass"},
+		{"2 of 10 control runs beyond: NOISY", q, q, two, 1000000, 10, true, "NOISY"},
+		{"leak and noisy control: INCONCLUSIVE", pos, pos, two, 1000000, 10, true, "INCONCLUSIVE"},
+		{"strict mode, fewer samples: TRIAL", q, q, q, 999999, 10, true, "TRIAL"},
+		{"strict mode, fewer runs: TRIAL", q[:9], q[:9], q[:9], 1000000, 9, true, "TRIAL"},
+		{"non-strict, fewer samples: pass", q, q, q, 20000, 3, false, "pass"},
+	} {
+		v, _, _ := s8Verdict(c.tsOwn, c.tsPool, c.ctl, c.samples, c.reps, c.strict)
+		if !strings.HasPrefix(v, c.want) {
+			t.Errorf("%s: verdict %q, want %s", c.name, v, c.want)
+		}
 	}
 }

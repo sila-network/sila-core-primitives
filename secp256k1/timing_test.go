@@ -111,11 +111,14 @@ func cropPooled(a, b []float64, keep float64) ([]float64, []float64) {
 //     it alone misses leaks that maxAbsWelch finds
 //     (TestTimingDetectorOwnOnlyLeak).
 //
-// Hence: a leak (FAIL) is reported if EITHER statistic is beyond the bound in
-// every run with one sign; the own-crop artifact has a random sign per run,
-// so it gets there with probability about 2(q/2)^10 for a per-run excursion
-// rate q (2e-10 at q = 0.2; about 1e-4 at q = 0.75, the worst case found).
-// The machine is judged noisy on the POOLED control only (s8Verdict).
+// Hence (s8Verdict): a leak (FAIL) is reported if EITHER statistic is beyond
+// the bound in every run with one sign. The own-crop artifact has a random
+// sign per run, so it gets there with probability about 2(q/2)^10 for a
+// per-run excursion rate q, which is not negligible for discrete timings
+// (q ~ 0.63 for a two-point distribution: ~2e-5). An own-crop FAIL therefore
+// also needs the OWN-crop control quiet (at most 1 run in 10 beyond),
+// otherwise the verdict is INCONCLUSIVE: the product is at most 2.2e-8 per
+// path over all q. The machine is judged noisy on the POOLED control.
 func maxAbsWelchPooled(a, b []float64) float64 {
 	best := 0.0
 	for _, keep := range []float64{0.5, 0.75, 0.9, 1} {
@@ -128,25 +131,36 @@ func maxAbsWelchPooled(a, b []float64) float64 {
 }
 
 // s8Verdict applies docs/SECP256K1-DEDICATED-TIMING.md §4 to one production
-// path: tsOwn/tsPooled are the test runs, csPooled the random-vs-random
-// control runs (pooled statistic). Bound 4.5; FAIL = all runs beyond the
-// bound with one sign; NOISY = more than 1 run in 10 of the control beyond
-// the bound; TRIAL = below 1,000,000 samples x 10 runs in strict mode.
-func s8Verdict(tsOwn, tsPooled, csPooled []float64, samples, reps int, strict bool) (verdict string, leak, noisy bool) {
-	leak = (minAbs(tsOwn) > 4.5 && sameSigns(tsOwn)) || (minAbs(tsPooled) > 4.5 && sameSigns(tsPooled))
+// path. tsOwn/tsPooled are the test runs and csOwn/csPooled the
+// random-vs-random control runs of the two statistics. Bound 4.5; a
+// statistic "fails" when all its test runs are beyond the bound with one
+// sign; a control is noisy with more than 1 run in 10 beyond the bound.
+//   - pooled control noisy: NOISY, or INCONCLUSIVE if a statistic fails;
+//   - pooled statistic fails: FAIL;
+//   - own-crop statistic fails: FAIL if its own control is quiet, else
+//     INCONCLUSIVE (the own-crop artifact, see maxAbsWelchPooled);
+//   - otherwise TRIAL (strict mode, below 1,000,000 x 10) or pass.
+//
+// leak reports a FAIL or INCONCLUSIVE caused by a failing statistic.
+func s8Verdict(tsOwn, tsPooled, csOwn, csPooled []float64, samples, reps int, strict bool) (verdict string, leak, noisy bool) {
+	fails := func(ts []float64) bool { return minAbs(ts) > 4.5 && sameSigns(ts) }
+	ownFail, pooledFail := fails(tsOwn), fails(tsPooled)
 	noisy = countAbove(csPooled, 4.5) > reps/10
-	verdict = "pass"
+	ownNoisy := countAbove(csOwn, 4.5) > reps/10
+	leak = ownFail || pooledFail
 	switch {
 	case leak && noisy:
-		verdict = "INCONCLUSIVE (test and control both beyond the bound; repeat after preparation)"
-	case leak:
-		verdict = "FAIL (secret-dependent timing difference)"
+		return "INCONCLUSIVE (test and control both beyond the bound; repeat after preparation)", true, true
 	case noisy:
-		verdict = "NOISY (control beyond the bound; the result does not count)"
+		return "NOISY (control beyond the bound; the result does not count)", false, true
+	case pooledFail || (ownFail && !ownNoisy):
+		return "FAIL (secret-dependent timing difference)", true, false
+	case ownFail:
+		return "INCONCLUSIVE (own-crop test and own-crop control both beyond the bound; repeat after preparation)", true, false
 	case strict && (samples < 1000000 || reps < 10):
-		verdict = "TRIAL (below the required 1,000,000 samples x 10 runs; does not count)"
+		return "TRIAL (below the required 1,000,000 samples x 10 runs; does not count)", false, false
 	}
-	return verdict, leak, noisy
+	return "pass", false, false
 }
 
 // maxAbsWelch returns the Welch t statistic with the largest magnitude
@@ -376,11 +390,11 @@ func TestConstantTimeStatistical(t *testing.T) {
 		// result does not count. See maxAbsWelchPooled for why the leak
 		// rule uses both statistics and the noise rule the pooled one.
 		strict := os.Getenv("SILA_TIMING_REQUIRE_QUIET") == "1"
-		verdict, leak, noisy := s8Verdict(ts, tp, cp, samples, reps, strict)
+		verdict, leak, noisy := s8Verdict(ts, tp, cs, cp, samples, reps, strict)
 		if k := countAbove(cs, 4.5); k > reps/10 {
-			// Not used for NOISY (own-crop artifact); a pass then rests on the
-			// pooled control and on both statistics' power.
-			t.Logf("%-22s note: own-crop ctl beyond the bound in %d of %d runs (not used for NOISY)", op.name, k, reps)
+			// Not used for NOISY (own-crop artifact); it only blocks an
+			// own-crop FAIL (INCONCLUSIVE instead).
+			t.Logf("%-22s note: own-crop ctl beyond the bound in %d of %d runs (not used for NOISY; blocks an own-crop FAIL)", op.name, k, reps)
 		}
 		t.Logf("%-22s verdict: %s", op.name, verdict)
 		if leak {
@@ -523,7 +537,6 @@ func TestTimingDetectorOwnCropArtifact(t *testing.T) {
 	// The design relies on the artifact's sign being random per run: 10
 	// counterbalanced null runs show both signs and never make a FAIL.
 	own, pooled := runs10(rng, 200000, 0.5, 0, 0)
-	_, ctl := runs10(rng, 200000, 0.5, 0, 0)
 	pos, neg := 0, 0
 	for _, v := range own {
 		if v > 0 {
@@ -535,7 +548,8 @@ func TestTimingDetectorOwnCropArtifact(t *testing.T) {
 	if pos == 0 || neg == 0 {
 		t.Fatalf("null own-crop runs all of one sign: %s", fmtTs(own))
 	}
-	if v, leak, _ := s8Verdict(own, pooled, ctl, 1000000, 10, true); leak {
+	ownCtl, ctl := runs10(rng, 200000, 0.5, 0, 0)
+	if v, leak, _ := s8Verdict(own, pooled, ownCtl, ctl, 1000000, 10, true); strings.HasPrefix(v, "FAIL") || (leak && !strings.HasPrefix(v, "INCONCLUSIVE")) {
 		t.Fatalf("null data gave a leak verdict %q (own %s, pooled %s)", v, fmtTs(own), fmtTs(pooled))
 	}
 }
@@ -560,12 +574,13 @@ func TestTimingDetectorSmallLeaks(t *testing.T) {
 	skipUnderRace(t)
 	rng := rand.New(rand.NewSource(28))
 	own, pooled := runs10(rng, 200000, 0, 7.5, 2)
-	_, quietControl := runs10(rng, 200000, 0, 7.5, 0)
-	if v, _, _ := s8Verdict(own, pooled, quietControl, 1000000, 10, true); !strings.HasPrefix(v, "FAIL") {
+	ownControl, quietControl := runs10(rng, 200000, 0, 7.5, 0)
+	if v, _, _ := s8Verdict(own, pooled, ownControl, quietControl, 1000000, 10, true); !strings.HasPrefix(v, "FAIL") {
 		t.Fatalf("2 ns leak on a 7.5 ns tick: verdict %q (own %s, pooled %s, control %s)", v, fmtTs(own), fmtTs(pooled), fmtTs(quietControl))
 	}
 	own, pooled = runs10(rng, 200000, 0.25, 0, 10)
-	if v, _, _ := s8Verdict(own, pooled, quietControl, 1000000, 10, true); !strings.HasPrefix(v, "FAIL") {
+	ownControl, quietControl = runs10(rng, 200000, 0.25, 0, 0)
+	if v, _, _ := s8Verdict(own, pooled, ownControl, quietControl, 1000000, 10, true); !strings.HasPrefix(v, "FAIL") {
 		t.Fatalf("10 ns leak on bimodal timings: verdict %q (own %s, pooled %s)", v, fmtTs(own), fmtTs(pooled))
 	}
 	// A 5 % tail leak (TestTimingDetectorTailLeak) is visible uncropped,
@@ -625,13 +640,76 @@ func TestTimingDetectorOwnOnlyLeak(t *testing.T) {
 	if minAbs(pooled) > 4.5 && sameSigns(pooled) {
 		t.Fatalf("pooled statistic also detected it (%s): the case no longer discriminates", fmtTs(pooled))
 	}
-	quiet := []float64{0.3, -1.2, 2.0, -0.4, 1.1, 0.9, -2.2, 0.1, 1.5, -0.7}
-	if v, _, _ := s8Verdict(own, pooled, quiet, 1000000, 10, true); !strings.HasPrefix(v, "FAIL") {
-		t.Fatalf("verdict %q, want FAIL (own %s, pooled %s)", v, fmtTs(own), fmtTs(pooled))
+	// Controls from the same model without a leak (random vs random).
+	var ownCtl, poolCtl []float64
+	for r := 0; r < 10; r++ {
+		a1, b1 := heavyTail(rng, 200000, 0)
+		a2, b2 := heavyTail(rng, 200000, 0)
+		ownCtl = append(ownCtl, (maxAbsWelch(a1, b1)-maxAbsWelch(a2, b2))/2)
+		poolCtl = append(poolCtl, (maxAbsWelchPooled(a1, b1)-maxAbsWelchPooled(a2, b2))/2)
 	}
-	if v, _, _ := s8Verdict(pooled, pooled, quiet, 1000000, 10, true); strings.HasPrefix(v, "FAIL") {
+	if v, _, _ := s8Verdict(own, pooled, ownCtl, poolCtl, 1000000, 10, true); !strings.HasPrefix(v, "FAIL") {
+		t.Fatalf("verdict %q, want FAIL (own %s, pooled %s, own ctl %s, ctl %s)", v, fmtTs(own), fmtTs(pooled), fmtTs(ownCtl), fmtTs(poolCtl))
+	}
+	if v, _, _ := s8Verdict(pooled, pooled, poolCtl, poolCtl, 1000000, 10, true); strings.HasPrefix(v, "FAIL") {
 		t.Fatalf("pooled-only rule unexpectedly FAILs: %q", v)
 	}
+}
+
+// TestTimingDetectorTwoPointNull is the end-to-end false-FAIL regression for
+// a discrete timing (Codex review of PR #7): identical classes on a 50/50
+// two-point distribution (7.5 ns apart, as one timer tick), 10
+// counterbalanced runs of test and control for both statistics. The
+// own-crop statistic is beyond the bound in most runs (random sign), the
+// pooled one in none; the verdict must not be FAIL, and an own-crop
+// "leak" must be blocked by its noisy own-crop control.
+func TestTimingDetectorTwoPointNull(t *testing.T) {
+	skipUnderRace(t)
+	rng := rand.New(rand.NewSource(32))
+	twoPoint := func() (a, b []float64) {
+		for i := 0; i < 200000; i++ {
+			v := 14560.0
+			if rng.Intn(2) == 0 {
+				v += 7.5
+			}
+			if rng.Intn(2) == 0 {
+				a = append(a, v)
+			} else {
+				b = append(b, v)
+			}
+		}
+		return a, b
+	}
+	runs := func() (own, pooled []float64) {
+		for r := 0; r < 10; r++ {
+			a1, b1 := twoPoint()
+			a2, b2 := twoPoint()
+			own = append(own, (maxAbsWelch(a1, b1)-maxAbsWelch(a2, b2))/2)
+			pooled = append(pooled, (maxAbsWelchPooled(a1, b1)-maxAbsWelchPooled(a2, b2))/2)
+		}
+		return own, pooled
+	}
+	tsOwn, tsPool := runs()
+	csOwn, csPool := runs()
+	if countAbove(tsPool, 4.5)+countAbove(csPool, 4.5) != 0 {
+		t.Fatalf("pooled statistic beyond the bound on identical data: test %s, control %s", fmtTs(tsPool), fmtTs(csPool))
+	}
+	if countAbove(csOwn, 4.5) <= 1 {
+		t.Fatalf("expected the own-crop artifact in the control, got %s", fmtTs(csOwn))
+	}
+	if v, _, _ := s8Verdict(tsOwn, tsPool, csOwn, csPool, 1000000, 10, true); strings.HasPrefix(v, "FAIL") {
+		t.Fatalf("false FAIL on identical two-point data: %q (own %s)", v, fmtTs(tsOwn))
+	}
+	// The same own-crop values arranged as a worst case (all runs beyond,
+	// one sign) are blocked by the noisy own-crop control.
+	worst := make([]float64, 10)
+	for i := range worst {
+		worst[i] = 5 + float64(i)
+	}
+	if v, _, _ := s8Verdict(worst, tsPool, csOwn, csPool, 1000000, 10, true); !strings.HasPrefix(v, "INCONCLUSIVE") {
+		t.Fatalf("own-crop leak with noisy own-crop control: %q, want INCONCLUSIVE", v)
+	}
+	t.Logf("two-point null: own-crop test %s, own-crop control %s; pooled within the bound", fmtTs(tsOwn), fmtTs(csOwn))
 }
 
 // TestS8VerdictRules pins the decision rule of docs/SECP256K1-DEDICATED-TIMING.md §4.
@@ -644,28 +722,32 @@ func TestS8VerdictRules(t *testing.T) {
 	edge := []float64{4.5, 4.5, 4.5, 4.5, 4.5, 4.5, 4.5, 4.5, 4.5, 4.5}     // exactly the bound
 	neg := []float64{-5.1, -6.3, -4.6, -8.0, -5.5, -4.9, -7.7, -5.0, -6.1, -4.51}
 	for _, c := range []struct {
-		name               string
-		tsOwn, tsPool, ctl []float64
-		samples, reps      int
-		strict             bool
-		want               string
+		name                       string
+		tsOwn, tsPool, ctlOwn, ctl []float64
+		samples, reps              int
+		strict                     bool
+		want                       string
 	}{
-		{"quiet", q, q, q, 1000000, 10, true, "pass"},
-		{"leak on own-percentile statistic only", pos, q, q, 1000000, 10, true, "FAIL"},
-		{"leak on pooled statistic only", q, pos, q, 1000000, 10, true, "FAIL"},
-		{"mixed signs are not a leak", mixed, mixed, q, 1000000, 10, true, "pass"},
-		{"exactly 4.5 is not beyond", edge, edge, q, 1000000, 10, true, "pass"},
-		{"1 of 10 control runs beyond is tolerated", q, q, one, 1000000, 10, true, "pass"},
-		{"2 of 10 control runs beyond: NOISY", q, q, two, 1000000, 10, true, "NOISY"},
-		{"leak and noisy control: INCONCLUSIVE", pos, pos, two, 1000000, 10, true, "INCONCLUSIVE"},
-		{"strict mode, fewer samples: TRIAL", q, q, q, 999999, 10, true, "TRIAL"},
-		{"strict mode, fewer runs: TRIAL", q[:9], q[:9], q[:9], 1000000, 9, true, "TRIAL"},
-		{"non-strict, fewer samples: pass", q, q, q, 20000, 3, false, "pass"},
-		{"all-negative leak is a leak", neg, q, q, 1000000, 10, true, "FAIL"},
-		{"fewer than 10 runs: any control excursion is NOISY", q[:3], q[:3], one[:3], 20000, 3, false, "NOISY"},
-		{"own-crop-only leak with noisy control: INCONCLUSIVE", pos, q, two, 1000000, 10, true, "INCONCLUSIVE"},
+		{"quiet", q, q, q, q, 1000000, 10, true, "pass"},
+		{"leak on own-percentile statistic only", pos, q, q, q, 1000000, 10, true, "FAIL"},
+		{"leak on pooled statistic only", q, pos, q, q, 1000000, 10, true, "FAIL"},
+		{"mixed signs are not a leak", mixed, mixed, q, q, 1000000, 10, true, "pass"},
+		{"exactly 4.5 is not beyond", edge, edge, q, q, 1000000, 10, true, "pass"},
+		{"1 of 10 control runs beyond is tolerated", q, q, q, one, 1000000, 10, true, "pass"},
+		{"2 of 10 control runs beyond: NOISY", q, q, q, two, 1000000, 10, true, "NOISY"},
+		{"leak and noisy control: INCONCLUSIVE", pos, pos, q, two, 1000000, 10, true, "INCONCLUSIVE"},
+		{"strict mode, fewer samples: TRIAL", q, q, q, q, 999999, 10, true, "TRIAL"},
+		{"strict mode, fewer runs: TRIAL", q[:9], q[:9], q[:9], q[:9], 1000000, 9, true, "TRIAL"},
+		{"non-strict, fewer samples: pass", q, q, q, q, 20000, 3, false, "pass"},
+		{"all-negative leak is a leak", neg, q, q, q, 1000000, 10, true, "FAIL"},
+		{"fewer than 10 runs: any control excursion is NOISY", q[:3], q[:3], q[:3], one[:3], 20000, 3, false, "NOISY"},
+		{"own-crop-only leak with noisy control: INCONCLUSIVE", pos, q, q, two, 1000000, 10, true, "INCONCLUSIVE"},
+		{"own-crop leak, own-crop control noisy, pooled quiet: INCONCLUSIVE", pos, q, two, q, 1000000, 10, true, "INCONCLUSIVE"},
+		{"own-crop leak, own-crop control 1 of 10: FAIL", pos, q, one, q, 1000000, 10, true, "FAIL"},
+		{"pooled leak, own-crop control noisy: FAIL", q, pos, two, q, 1000000, 10, true, "FAIL"},
+		{"own-crop control noisy alone: pass", q, q, two, q, 1000000, 10, true, "pass"},
 	} {
-		v, _, _ := s8Verdict(c.tsOwn, c.tsPool, c.ctl, c.samples, c.reps, c.strict)
+		v, _, _ := s8Verdict(c.tsOwn, c.tsPool, c.ctlOwn, c.ctl, c.samples, c.reps, c.strict)
 		if !strings.HasPrefix(v, c.want) {
 			t.Errorf("%s: verdict %q, want %s", c.name, v, c.want)
 		}

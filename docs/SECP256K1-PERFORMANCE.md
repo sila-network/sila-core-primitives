@@ -53,10 +53,11 @@ multiplication takes less than about 4.4 µs on this CPU, more than three
 times faster than now and than libsecp256k1's own; PublicKey would need
 less than about 7 µs. No known constant-time technique gives that, so
 the target "faster than libsecp256k1" is **not reachable for Sign and
-PublicKey without removing a protection**. Measured alternatives that
-keep every protection and their effect on Sign (development VM): a 6-bit
-window (43 instead of 52 additions, 32-entry scans) about −4 %, not
-taken; the remaining costs are listed in "Where the time goes".
+PublicKey without removing a protection**. An alternative that keeps
+every protection was estimated from a CPU profile of Sign (development
+VM; point additions 59 %, table scans 6 %), not measured: a 6-bit window
+(43 instead of 52 additions, 32-entry scans, new SSE2/NEON scan code)
+would save about 4 % of Sign; not taken.
 
 Keccak-256 on the same runner (mode asm, 10 interleaved runs, all 22
 cases p = 0.000): SILA 6.1 % – 11.6 % faster than the legacy Keccak-256 of

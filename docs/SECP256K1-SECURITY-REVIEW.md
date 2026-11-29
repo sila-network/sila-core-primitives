@@ -131,17 +131,18 @@ Enforced by tests:
 | S-4 | An unchecked assumption about digests ≥ n | Measured; documented in the contract | `TestSecp256k1DigestAboveOrder` |
 | S-5 | High-S handling was one rule for all contexts; raw recovery must accept high-S, transactions must not | Strict and recovery-compatible parsers; `txsig` rules; `Verify` stays strict | `TestHighSContexts`, `TestParityRawRecovery`, `TestParityValidateSignatureValues` |
 | S-6 | Branch-free source does not guarantee branch-free machine code | Compiled-code check in CI on five architectures | `TestCompiledConstantTimeFunctions` |
+| S-20 | Review finding (Codex P1, on 086aa98, reproduced independently): the S-15 randomiser λ randomises only the accumulator; the affine table point selected for each digit enters `addMixed`'s field multiplications unchanged (q.x, q.y, q.x + q.y). With the process-wide b, a repeated key and digest (deterministic Sign; also repeated PublicKey calls) selected identical points in all 104 of 104 lookups, which permits trace averaging, and the shared b kept the cross-message correlation of S-15 (prerequisite: operand-dependent multiplier timing without DIT/DOIT; operand reuse shown, no physical exploit). The S-15 claim "every field multiplication takes freshly randomised coordinates" held for one operand only | The process-wide blinding and `RefreshBlinding` are removed. Every k·G uses a fresh secret t (HMAC of the RFC 6979 key K or of d with the fresh bytes; label 'B' in Sign, 'P' in PublicKey): Sign computes (k + t)·G − T and (k − t)·G + T with T = t·G (`scalarBaseMultSharesPair`; a fault in the shared T moves the two results in opposite directions, so the S-18 comparison still detects it); PublicKey computes (d + t)·G − t·G. The selected points now depend on the digits of k ± t and t. Owner decision (2026-11-29): fix rather than accept. Cost: Sign one more fixed-base multiplication (about +33 %), PublicKey one more (about +75 %); Verify and Recover unchanged. If the random source fails, t falls back to a value derived from K or d (secret, but repeated for a repeated key and digest, as the other masks; §6.2) | `TestBaseMultOperandsFreshPerCall` (both multiplication operands: the selected points of k + t, k − t and t differ between calls with a repeated nonce; AST check that Sign and PublicKey derive t from the fresh bytes and that the pair makes three fixed-base multiplications), `TestBaseMultPairFaultInSharedPoint`, `TestBlindedBaseMultMatchesPlain` (pair and single form, t = 0 and c1 + c2 + t = 0), `TestKeyReconstructionHasNoMultiplication` (also `scalarBaseMultSharesPair`), compiled-code checks on five architectures. Re-measured with an instrumented copy: 7 of 208 selected points equal between two Signs (chance level), 2 of 104 for PublicKey |
 | S-19 | Review finding (Codex P2, on dc01687): after the S-18 point checks, the conversion of the x coordinate to r was unchecked; flipping a bit of x after the checks released a faulty signature that, with a correct one over the same digest, recovered the key | Sign checks that r (plus n when x ≥ n) times Z2 equals X2 of the second, independent computation of k·G (one field multiplication) before s is computed; the remaining undetected fault locations are listed in residual risk 5 | `TestFaultChecks` (a flipped bit of r, a wrong overflow bit, and the x ≥ n case with a synthetic point; the AST check requires the call — removing it fails) |
 | S-18 | Review finding (Codex P1, on 633898b): the S-17 on-curve check misses faults that give a wrong point on the curve — skipping the final addition of −b·G yields (k + b)·G, which passed the check, and the faulty signature together with a correct one over the same digest recovered the key | Sign computes k·G twice with independent projective randomisers (labels 'Z' and 'Y', fresh per signature) and compares the results projectively in constant time; on a mismatch, or a point off the curve, it panics and releases no signature. Owner decision (2026-11-11): full check in Sign, at the cost of one more fixed-base multiplication per signature | `TestFaultChecks` (a wrong on-curve point is detected; the same point in another representation passes; an AST check that signWithNonce calls both checks — removing either fails it), `TestSignFreshMasks` ('Y') |
 | S-17 | Independent adversarial review (Claude, threat model below, on e9f37bc): no fault detection on the signing path — a fault in k·G during deterministic signing gives a faulty signature that, with a correct one over the same digest, can expose the key; PublicKey accepted an off-curve computed point as valid | Sign checks that R = k·G is on the curve before taking r and panics otherwise (fail-stop: no signature is released); `publicKeyFromPoint` rejects off-curve points. Cost about 50 ns. Faults in the scalar computation of s remain undetected (residual risk 5) | `TestFaultChecks` (injected faults: wrong or bit-flipped coordinate, zero point; an AST check that signWithNonce calls the check — removing the call fails it) |
 | S-16 | Review findings (Codex P2 ×2, on 30ee539) on the timing harness: (a) the timed Sign/PublicKey read the key through a pointer to one of three per-class allocations, so the key's address and cache placement were correlated with the class, and counterbalancing cannot cancel that; (b) the detector compared only cropped samples (50/75/90 %), so a leak confined to the slowest observations of one class is removed by every crop (a synthetic 5 % tail gives raw t ≈ 23, cropped t = 0) | (a) the selected key is copied (untimed) into one fixed PrivateKey before every sample, shares unchanged; (b) the uncropped comparison is included in the maximum | (a) `TestConstantTimeStatistical`; (b) negative control `TestTimingDetectorTailLeak` |
-| S-15 | Review finding (Codex P1, on 30ee539): the fixed-base multiplication of Sign received k + b with the process-wide blinding b: for a repeated key and digest the same value was converted out of Montgomery form (a multiplication taking it as operand) and drove identical point arithmetic in every call; across messages the shared b would let inferred k_i + b values be combined with the public ECDSA equations to recover the key (operand inference on hardware without DIT/DOIT is the prerequisite, not demonstrated) | The sum c1 + c2 + b is formed from canonical shares with modular additions only and consumed by `scalarBaseMultCanonical`, which extracts digits with shifts and masks (no multiplication takes it); the accumulator starts at (0 : λ : 0) with λ fresh per call (Sign: HMAC of K and the fresh bytes, label 'Z'; PublicKey: of the key and fresh bytes), so every field multiplication of k·G takes freshly randomised coordinates, also for a repeated nonce. b itself still changes only with `RefreshBlinding` (a fresh b per signature would cost one more fixed-base multiplication) | `TestBlindedBaseMultMatchesPlain` (equal points, different projective coordinates for different λ, process-wide and fallback blinding), `TestKeyReconstructionHasNoMultiplication` (now also `scalarBaseMultShares`, `scalarBaseMultCanonical`), `TestSignFreshMasks` ('Z' depends on the fresh bytes), compiled-code loop check extended to `scalarBaseMultCanonical` |
+| S-15 | Review finding (Codex P1, on 30ee539): the fixed-base multiplication of Sign received k + b with the process-wide blinding b: for a repeated key and digest the same value was converted out of Montgomery form (a multiplication taking it as operand) and drove identical point arithmetic in every call; across messages the shared b would let inferred k_i + b values be combined with the public ECDSA equations to recover the key (operand inference on hardware without DIT/DOIT is the prerequisite, not demonstrated) | The sum c1 + c2 + b is formed from canonical shares with modular additions only and consumed by `scalarBaseMultCanonical`, which extracts digits with shifts and masks (no multiplication takes it); the accumulator starts at (0 : λ : 0) with λ fresh per call (Sign: HMAC of K and the fresh bytes, label 'Z'; PublicKey: of the key and fresh bytes), so the accumulator operand of every field multiplication of k·G is freshly randomised, also for a repeated nonce (the selected table operand was not: S-20). b itself then changed only with `RefreshBlinding`; S-20 replaced it with a fresh blinding per call | `TestBlindedBaseMultMatchesPlain` (equal points, different projective coordinates for different λ), `TestKeyReconstructionHasNoMultiplication` (now also `scalarBaseMultShares`, `scalarBaseMultCanonical`), `TestSignFreshMasks` ('Z' depends on the fresh bytes), compiled-code loop check extended to `scalarBaseMultCanonical` |
 | S-14 | Review finding (Codex P1, on 8aec3bc): before the per-signature re-randomisation, Sign rebuilt d for RFC 6979 with `dBytes → canonicalD → fromMont`, multiplying both fixed stored shares on every signature (also in `Bytes`) | The key also keeps its shares in canonical form (c1 + c2 = d); d is rebuilt by a modular addition only, so no stored share is a multiplication operand on that path | `TestKeyReconstructionHasNoMultiplication` (AST check + share consistency; a reintroduced `canonical()` call fails it) |
 | S-13 | Review finding (Codex P1, on 8973b50): the nonce share mask, ρ and the fallback blinding were derived from the RFC 6979 key K alone, so they repeated exactly for a repeated key and digest | 32 fresh random bytes per signature mixed into these derivations (no allocation with Go ≥ 1.24; one allocation per signature on Go 1.23, whose crypto/rand.Read takes the buffer through an interface); signature unchanged; fallback to K-derived masks if the source fails (documented) | `TestSignFreshMasks` |
 | S-12 | Review finding (Codex P1, on 8973b50): the stored key shares were fixed for the key's lifetime, so r·d1 and r·d2 took the same shares in every signature; the timing harness re-masked the key before every sample, hiding this pattern | Per-signature local re-randomisation d = (d1 + t) + (d2 − t), stored key unchanged; the harness now reuses each parsed key for all its samples | `TestSignFreshMasks`, `TestConstantTimeStatistical` |
 | S-11 | The compiled-code branch detector recognised on amd64 only JNE/JGE/JLE: go tool objdump prints Intel names (JE, JA, JB, JL, JG, JS, ...) that the pattern missed | Pattern extended to both naming styles (a50cbda); the re-run found no conditional branch in any listed constant-time function | `TestCompiledConstantTimeFunctions` |
 | S-10 | Review findings (Codex, two P1; fixed in ce336ed and e872dfd, re-reviewed on e872dfd with no findings) — first, on 541fc86: the nonce still entered three multiplications unmasked — its Montgomery conversion in the RFC 6979 step, k·ρ in the blinded inversion, and the final multiplication by the reconstructed k⁻¹ — so the earlier claim "no multiplication takes k" was wrong | The nonce is created as shares k = k1 + k2 in the canonical domain (range check by comparison only); k·G = ((k1 + b) + k2)·G; s = (k1·ρ + k2·ρ)⁻¹ · (ρ·z + (r·d1)·ρ + (r·d2)·ρ). Follow-up finding on ce336ed (P1): the first version recombined z + r·d (an affine encoding of d) before multiplying by ρ; the numerator now stays in shares until after the multiplication. Neither k, k⁻¹, d nor z + r·d is ever a multiplication operand | `TestBlindedInverseMatchesPlain` (masked inverse), all parity tests byte-identical |
-| S-9 | Randomness failure paths: unbounded loop on a broken source; a zero source left the key unmasked; one failure disabled the process-wide blinding | Bounded draws; HMAC-derived key mask; retry instead of `sync.Once` | `TestBlindingWithoutRandomness`, `TestRefreshBlindingBounded` |
+| S-9 | Randomness failure paths: unbounded loop on a broken source; a zero source left the key unmasked; one failure disabled the process-wide blinding | Bounded draws; HMAC-derived key mask; retry instead of `sync.Once` (the process-wide blinding and its bounded draws were later removed by S-20) | `TestBlindingWithoutRandomness` |
 | S-8 | Value-dependent timing for extreme secrets on shared runners (inversion, k·G) | Blinded fixed-base multiplication; private key and nonce as random shares; inversion and numerator on shares (with S-10); corrected and counterbalanced timing harness | `TestBlinded*`, `TestPrivateKeyShares`, `TestConstantTimeStatistical` (§6.1); **mitigated — not closed** |
 | S-7 | During the optimization round, one timing session showed \|t\| = 5.5 for k·G | Re-measured with 5× more samples and a random-vs-random control: \|t\| did not grow, and the control reached the same level (see §6) | `TestConstantTimeStatistical` (control class) |
 
@@ -221,11 +222,13 @@ secret, whatever the processor does:
   (ρ·z + (r·d1)·ρ + (r·d2)·ρ) with a per-signature secret ρ derived from the RFC 6979
   key K (domain-separated HMAC; the candidate sequence is unchanged), so
   neither k nor k⁻¹ is a multiplication operand;
-- k·G and d·G: (k + b)·G + (−b·G) with a secret process-wide b
-  (crypto/rand; `RefreshBlinding`; derived per-call fallback); the sum is
-  formed from canonical shares by additions and never multiplied, and the
-  fixed-base multiplication starts from a fresh projective randomiser λ
-  per call, so its field multiplications do not repeat (S-15);
+- k·G and d·G: (k + t)·G − t·G with a secret t that is fresh for every
+  call (S-20; Sign: (k + t)·G − T and (k − t)·G + T with T = t·G for the
+  fault check); the sums are formed from canonical shares by additions and
+  never multiplied, the selected table points follow the digits of k ± t
+  and t, and the fixed-base multiplications start from a fresh projective
+  randomiser λ per call (S-15), so neither operand of their field
+  multiplications repeats for a repeated nonce;
 - private key: stored as random shares d = d1 + d2; r·d = r·d1 + r·d2, and
   int2octets(d) and the public key are rebuilt by additions only, so d is
   never a multiplication operand;
@@ -280,15 +283,13 @@ code (the RFC 6979 output never depends on randomness):
 
 | Situation | Before | Now |
 |---|---|---|
-| crypto/rand fails (Go 1.23 returns an error; Go ≥ 1.24 crashes the program instead, fail-closed) | per-call blinding derived from the secret (safe), but a failure at first use disabled the process-wide blinding for the life of the process (`sync.Once`) | same safe fallback; creation is retried on the next call |
-| a source returns only zeros (no error) to `RefreshBlinding` | **endless loop** (rejection sampling without bound) | error after 64 draws, current blinding kept |
+| crypto/rand fails (Go 1.23 returns an error; Go ≥ 1.24 crashes the program instead, fail-closed) | per-call blinding derived from the secret (safe), but a failure at first use disabled the process-wide blinding for the life of the process (`sync.Once`) | the fresh bytes are zero: every mask and the k·G blinding t are derived from K or d alone (secret, but repeated for a repeated key and digest); there is no process-wide state (S-20) |
+| a source returns only zeros (no error) to `RefreshBlinding` | **endless loop** (rejection sampling without bound) | `RefreshBlinding` removed (S-20); no rejection sampling remains on the random source |
 | a source returns zeros to the key mask | **key stored unmasked** (d1 = 0) | mask = HMAC-SHA-256(key = d, label ‖ random) — pseudo-random and secret even with no or predictable randomness |
-| any failure | never an unblinded or unmasked computation; results unchanged | covered by `TestBlindingWithoutRandomness`, `TestRefreshBlindingBounded` |
+| any failure | never an unblinded or unmasked computation; results unchanged | covered by `TestBlindingWithoutRandomness`, `TestSignFreshMasks` |
 
 `SignHedged` with a failing reader returns the reader's error (it never
-signs without its extra entropy). `RefreshBlinding` requires a
-cryptographically secure source: a predictable one voids the protection
-(never correctness), which is documented on the function.
+signs without its extra entropy).
 
 ### 6.3 What closing S-8 still requires (not available here)
 
@@ -352,14 +353,12 @@ random-vs-random controls stay below 4.5 in at least 9 of 10 runs.
    above and AI code review; it is part of the independent audit (§6.3).
    The x86 timing guarantee for MULX/ADCX/ADOX/MULQ holds under DOIT, the
    Arm one under DIT (dedicated measurements not available here).
-9. **Process-wide blinding b:** the k·G / d·G blinding changes only with
-   `RefreshBlinding`. Since S-15 the sum c1 + c2 + b is never a
-   multiplication operand and the point arithmetic is re-randomised per
-   call, so this no longer repeats any multiplication operand; a fresh b
-   per call would cost one more fixed-base multiplication.
+9. **Blinding of k·G:** fresh per call since S-20 (no process-wide value);
+   the cost is one more fixed-base multiplication in Sign and in
+   PublicKey.
 10. **Randomness failure:** if the random source fails, Sign keeps working
-   with K-derived masks (S-13), which repeat for a repeated key and digest;
-   the process-wide blinding is retried on the next call (S-9).
+   with K-derived masks and k·G blinding (S-13, S-20), which repeat for a
+   repeated key and digest.
 
 ## 8. Independent adversarial AI review record (Gate B, Issue #4)
 
@@ -380,8 +379,8 @@ random-vs-random controls stay below 4.5 in at least 9 of 10 runs.
   new finding on: nonce and key shares (S-10, S-12, S-14, S-15 tests),
   HMAC mask derivations and their dependence on fresh bytes (S-13, 'Z'),
   entropy failure and fallback (`TestBlindingWithoutRandomness`,
-  `TestSignFreshMasks`), concurrency with `RefreshBlinding`
-  (`TestRefreshBlindingKeepsSignaturesAndIsConcurrent`, under `-race`),
+  `TestSignFreshMasks`), concurrency (`TestSigningIsConcurrent`, under
+  `-race`; before S-20 with `RefreshBlinding`),
   key zeroisation (`TestPrivateKeyValidation`,
   `TestKeyReconstructionHasNoMultiplication`), signature parity (RFC 6979,
   Wycheproof, differential tests), compiled code on two Go versions and

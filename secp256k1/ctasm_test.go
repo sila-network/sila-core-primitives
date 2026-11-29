@@ -93,8 +93,9 @@ func TestCompiledLoopsAreCounterBound(t *testing.T) {
 		lookupAffine = `secp256k1\.lookupAffineNEON\.abi0`
 	}
 	for _, pat := range []string{
-		`secp256k1\.\(\*point\)\.(lookup|scalarBaseMult|scalarBaseMultCanonical|scalarMult)`,
+		`secp256k1\.\(\*point\)\.(lookup|scalarBaseMult|scalarBaseMultCanonical|scalarBaseMultShares|scalarMult)`,
 		lookupAffine,
+		`secp256k1\.scalarBaseMultSharesPair`,
 		`secp256k1\.boothDigit`,
 		`secp256k1\.\(\*scalar\)\.(inv|sqrN)`,
 		`secp256k1\.\(\*fieldElement\)\.(invFermat|sqrt|sqrN)`,

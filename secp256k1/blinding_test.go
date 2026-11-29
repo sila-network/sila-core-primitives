@@ -19,53 +19,226 @@ import (
 )
 
 // The blinded fixed-base multiplication from canonical shares returns
-// exactly k·G for edge and random scalars, including c1 + c2 + b = 0 and
-// k = 0, with the process-wide blinding and with the fallback, for any
-// projective randomiser; the randomiser changes the projective
-// coordinates (finding S-15) but not the point.
+// exactly k·G for edge and random scalars and any blinding t, including
+// t = 0, c1 + c2 + t = 0 and k = 0, for any projective randomiser; the
+// randomiser changes the projective coordinates (finding S-15) but not the
+// point.
 func TestBlindedBaseMultMatchesPlain(t *testing.T) {
 	rng := rand.New(rand.NewSource(80))
-	bl := currentBlinding()
-	if bl == nil {
-		t.Fatal("no process-wide blinding")
-	}
-	var negb limbs
-	scalarN.neg(&negb, &bl.b)
-	ks := []limbs{negb, {}, {1}, {scalarN.m[0] - 1, scalarN.m[1], scalarN.m[2], scalarN.m[3]}}
+	ks := []limbs{{}, {1}, {scalarN.m[0] - 1, scalarN.m[1], scalarN.m[2], scalarN.m[3]}}
 	for _, k := range interesting(rng, bigN, 300) {
 		ks = append(ks, bigToLimbs(k))
 	}
-	seed := [32]byte{9}
-	fbc, fnegB := derivedBaseBlinding(&seed, 'B', nil)
-	fallback := func() (limbs, point) { return fbc, fnegB }
-	var negfb limbs
-	scalarN.neg(&negfb, &fbc)
-	for i, k := range append(ks, negfb) {
-		var ks scalar
-		scalarN.toMont(&ks.v, &k)
+	for i, k := range ks {
+		var kS scalar
+		scalarN.toMont(&kS.v, &k)
 		var want point
-		want.scalarBaseMult(&ks)
+		want.scalarBaseMult(&kS)
 		// Shares c1 (random) and c2 = k - c1.
 		c1 := bigToLimbs(new(big.Int).Rand(rng, bigN))
 		var c2 limbs
 		scalarN.sub(&c2, &k, &c1)
-		l1 := projectiveRandomiser(&c1)
-		l2 := fieldFromUint(uint64(i) + 2)
-		var got1, got2, got3 point
-		got1.scalarBaseMultShares(&c1, &c2, &l1, fallback)
-		got2.scalarBaseMultShares(&c1, &c2, &l2, fallback)
-		// Fallback path: no process-wide blinding.
-		blindingState.Store(nil)
-		withRandomSource(t, failingReader{}, func() {
-			got3.scalarBaseMultShares(&c1, &c2, &l1, fallback)
+		// Blindings: random, zero, and the one that makes c1 + c2 + t = 0.
+		var negK limbs
+		scalarN.neg(&negK, &k)
+		for j, tb := range []limbs{bigToLimbs(new(big.Int).Rand(rng, bigN)), {}, negK} {
+			l1 := projectiveRandomiser(&c1)
+			l2 := fieldFromUint(uint64(i) + 2)
+			var got1, got2, pr1, pr2 point
+			got1.scalarBaseMultShares(&c1, &c2, &tb, &l1)
+			got2.scalarBaseMultShares(&c1, &c2, &tb, &l2)
+			scalarBaseMultSharesPair(&pr1, &pr2, &c1, &c2, &tb, &l1, &l2)
+			if got1.equal(&want) != 1 || got2.equal(&want) != 1 || pr1.equal(&want) != 1 || pr2.equal(&want) != 1 {
+				t.Fatalf("blinded k·G differs for case %d, blinding %d", i, j)
+			}
+			if want.isIdentity() == 0 && got1.x == got2.x && got1.z == got2.z {
+				t.Fatalf("case %d: the projective randomiser did not change the coordinates", i)
+			}
+		}
+	}
+}
+
+// selectedBasePoints returns the affine table points that
+// scalarBaseMultCanonical selects (after the conditional negation) for the
+// canonical scalar k: the second operand of every field multiplication in
+// addMixed, which the projective randomiser does not change.
+func selectedBasePoints(k *limbs) []affinePoint {
+	out := make([]affinePoint, baseWindows)
+	var negY fieldElement
+	for w := 0; w < baseWindows; w++ {
+		mag, neg := boothDigit(k, w)
+		out[w].lookupAffine(&baseTable[w], mag)
+		negY.neg(&out[w].y)
+		out[w].y.selectFrom(&negY, &out[w].y, neg)
+	}
+	return out
+}
+
+// TestBaseMultOperandsFreshPerCall covers finding S-20 (Codex P1 on
+// 086aa98): the selected table points enter addMixed's multiplications
+// unrandomised, so they must not repeat across calls for the same secret.
+// For a repeated nonce (the same RFC 6979 key K, as Sign over the same key
+// and digest) and different fresh bytes, both fixed-base multiplications
+// of each k·G computation (of k + t and of t) select different points in
+// almost every window; the two computations of the fault check use
+// independent blindings; PublicKey's blinding depends on the fresh bytes.
+// The accumulator operand is covered by TestBlindedBaseMultMatchesPlain
+// (projective randomiser). An AST check ties the derivations to Sign and
+// PublicKey.
+func TestBaseMultOperandsFreshPerCall(t *testing.T) {
+	// The number of windows whose selected point is equal for two
+	// unrelated scalars; random digits coincide with probability about
+	// 1/32, so 26 of 52 is far beyond chance.
+	same := func(a, b []affinePoint) int {
+		n := 0
+		for i := range a {
+			if a[i] == b[i] {
+				n++
+			}
+		}
+		return n
+	}
+	check := func(name string, x, y limbs) {
+		t.Helper()
+		if n := same(selectedBasePoints(&x), selectedBasePoints(&y)); n >= baseWindows/2 {
+			t.Errorf("%s: %d of %d selected points repeat", name, n, baseWindows)
+		}
+	}
+	rng := rand.New(rand.NewSource(85))
+	for i := 0; i < 50; i++ {
+		var kK, f1, f2 [32]byte
+		rng.Read(kK[:])
+		rng.Read(f1[:])
+		rng.Read(f2[:])
+		k := bigToLimbs(new(big.Int).Rand(rng, bigN))
+		// Nonce shares as in signSecret: c1 = mask 'K', c2 = k - c1; the
+		// pair multiplies c1 + t + c2, c1 - t + c2 and t.
+		ta := derivedMaskLimbs(&kK, 'B', &f1)
+		tb := derivedMaskLimbs(&kK, 'B', &f2)
+		sum := func(tl limbs, f *[32]byte, minus bool) limbs {
+			m := derivedMaskLimbs(&kK, 'K', f)
+			var c2, s limbs
+			scalarN.sub(&c2, &k, &m)
+			if minus {
+				scalarN.sub(&s, &m, &tl)
+			} else {
+				scalarN.add(&s, &m, &tl)
+			}
+			scalarN.add(&s, &s, &c2)
+			return s
+		}
+		check("Sign: k + t", sum(ta, &f1, false), sum(tb, &f2, false))
+		check("Sign: k - t", sum(ta, &f1, true), sum(tb, &f2, true))
+		check("Sign: t", ta, tb)
+		check("fault check: k + t vs k - t", sum(ta, &f1, false), sum(ta, &f1, true))
+		// PublicKey: the seed is d.
+		check("PublicKey: t", derivedMaskLimbs(&kK, 'P', &f1), derivedMaskLimbs(&kK, 'P', &f2))
+	}
+
+	// Sign and PublicKey derive their blindings from the fresh bytes and
+	// pass them to scalarBaseMultShares, which multiplies both k + t and t.
+	fset := token.NewFileSet()
+	want := map[string]map[string][]string{
+		"ecdsa.go":      {"signSecret": {"'B'"}},
+		"privatekey.go": {"PublicKey": {"'P'"}},
+	}
+	for file, fns := range want {
+		f, err := parser.ParseFile(fset, file, nil, 0)
+		if err != nil {
+			t.Fatal(err)
+		}
+		ast.Inspect(f, func(n ast.Node) bool {
+			fn, ok := n.(*ast.FuncDecl)
+			if !ok || fns[fn.Name.Name] == nil {
+				return true
+			}
+			found := map[string]bool{}
+			ast.Inspect(fn.Body, func(n ast.Node) bool {
+				call, ok := n.(*ast.CallExpr)
+				if !ok || len(call.Args) != 3 {
+					return true
+				}
+				if id, ok := call.Fun.(*ast.Ident); !ok || id.Name != "derivedMaskLimbs" {
+					return true
+				}
+				lit, ok1 := call.Args[1].(*ast.BasicLit)
+				fr, ok2 := call.Args[2].(*ast.UnaryExpr)
+				if ok1 && ok2 {
+					if id, ok := fr.X.(*ast.Ident); ok && id.Name == "fresh" {
+						found[lit.Value] = true
+					}
+				}
+				return true
+			})
+			for _, l := range fns[fn.Name.Name] {
+				if !found[l] {
+					t.Errorf("%s: %s does not derive blinding %s from the fresh bytes", file, fn.Name.Name, l)
+				}
+			}
+			delete(fns, fn.Name.Name)
+			return true
 		})
-		blindingState.Store(bl)
-		if got1.equal(&want) != 1 || got2.equal(&want) != 1 || got3.equal(&want) != 1 {
-			t.Fatalf("blinded k·G differs for case %d", i)
+		for name := range fns {
+			t.Errorf("%s: function %s not found", file, name)
 		}
-		if want.isIdentity() == 0 && got1.x == got2.x && got1.z == got2.z {
-			t.Fatalf("case %d: the projective randomiser did not change the coordinates", i)
+	}
+	f, err := parser.ParseFile(fset, "blinding.go", nil, 0)
+	if err != nil {
+		t.Fatal(err)
+	}
+	calls := map[string]int{}
+	ast.Inspect(f, func(n ast.Node) bool {
+		fn, ok := n.(*ast.FuncDecl)
+		if !ok {
+			return true
 		}
+		ast.Inspect(fn.Body, func(n ast.Node) bool {
+			if c, ok := n.(*ast.CallExpr); ok {
+				if s, ok := c.Fun.(*ast.SelectorExpr); ok && s.Sel.Name == "scalarBaseMultCanonical" {
+					calls[fn.Name.Name]++
+				}
+			}
+			return true
+		})
+		return false
+	})
+	if calls["scalarBaseMultShares"] != 2 || calls["scalarBaseMultSharesPair"] != 3 {
+		t.Errorf("fixed-base multiplications: %v, want scalarBaseMultShares 2 (k + t, t) and scalarBaseMultSharesPair 3 (k + t, k - t, t)", calls)
+	}
+}
+
+// The pair shares only T = t·G between its two results, with opposite
+// signs, so a fault in T is detected by the comparison of the fault check:
+// with T' = T + E the results are k·G - E and k·G + E (finding S-20 keeps
+// the S-18 guarantee).
+func TestBaseMultPairFaultInSharedPoint(t *testing.T) {
+	rng := rand.New(rand.NewSource(86))
+	for i := 0; i < 20; i++ {
+		k := bigToLimbs(new(big.Int).Rand(rng, bigN))
+		tb := bigToLimbs(new(big.Int).Rand(rng, bigN))
+		e := bigToLimbs(new(big.Int).Add(big.NewInt(1), new(big.Int).Rand(rng, new(big.Int).Sub(bigN, big.NewInt(1)))))
+		one := fieldFromUint(1)
+		lam2 := fieldFromUint(uint64(i) + 3)
+		var s, d limbs
+		scalarN.add(&s, &k, &tb)
+		scalarN.sub(&d, &k, &tb)
+		var a, b, tG, eG, bad, negBad point
+		a.scalarBaseMultCanonical(&s, &one)
+		b.scalarBaseMultCanonical(&d, &lam2)
+		tG.scalarBaseMultCanonical(&tb, &one)
+		eG.scalarBaseMultCanonical(&e, &one)
+		bad.add(&tG, &eG) // faulty T
+		negBad.neg(&bad)
+		a.add(&a, &negBad)
+		b.add(&b, &bad)
+		func() {
+			defer func() {
+				if r := recover(); r != errFaultDetected {
+					t.Fatalf("case %d: fault in the shared point not detected (recover = %v)", i, r)
+				}
+			}()
+			checkSamePoint(&a, &b)
+		}()
 	}
 }
 
@@ -75,7 +248,7 @@ func TestBlindedInverseMatchesPlain(t *testing.T) {
 	for i, k := range interesting(rng, bigN, 300) {
 		sk := scalarFromBig(k)
 		seed[1] = byte(i)
-		rho, _ := derivedBlinding(&seed, 'I', false, nil)
+		rho := derivedBlinding(&seed, 'I', nil)
 		if rho.isZero() == 1 {
 			t.Fatal("zero blinding")
 		}
@@ -99,46 +272,30 @@ func TestBlindedInverseMatchesPlain(t *testing.T) {
 
 func TestDerivedBlinding(t *testing.T) {
 	seed := [32]byte{3}
-	a, pa := derivedBlinding(&seed, 'B', true, nil)
-	b, _ := derivedBlinding(&seed, 'B', false, nil)
-	c, _ := derivedBlinding(&seed, 'I', false, nil)
+	a := derivedBlinding(&seed, 'I', nil)
+	b := derivedBlinding(&seed, 'I', nil)
+	c := derivedBlinding(&seed, 'B', nil)
 	if a != b || a == c || a.isZero() == 1 {
 		t.Fatal("derived blinding must be deterministic, label-separated and non-zero")
 	}
-	var g, sum point
-	g.scalarBaseMult(&a)
-	sum.add(&g, &pa)
-	if sum.isIdentity() != 1 {
-		t.Fatal("derived point is not -s·G")
-	}
 }
 
-// Signatures do not depend on the blinding value: refreshing it (also
-// concurrently with signing) never changes Sign's output.
-func TestRefreshBlindingKeepsSignaturesAndIsConcurrent(t *testing.T) {
+// Concurrent signing and key derivation with one key always give the same
+// deterministic results (run under -race in CI).
+func TestSigningIsConcurrent(t *testing.T) {
 	rng := rand.New(rand.NewSource(82))
 	priv := testKey(t, rng)
 	pub, _ := priv.PublicKey()
 	digest := sha256.Sum256([]byte("blinding"))
 	ref, _ := Sign(priv, digest)
 	refB, _ := ref.Recoverable()
-	if err := RefreshBlinding(failingReader{}); err == nil {
-		t.Fatal("entropy failure not reported")
-	}
 	var wg sync.WaitGroup
 	errs := make(chan string, 64)
 	for g := 0; g < 8; g++ {
 		wg.Add(1)
-		go func(g int) {
+		go func() {
 			defer wg.Done()
 			for i := 0; i < 20; i++ {
-				if g == 0 {
-					if err := RefreshBlinding(nil); err != nil {
-						errs <- err.Error()
-						return
-					}
-					continue
-				}
 				s, err := Sign(priv, digest)
 				b, _ := s.Recoverable()
 				if err != nil || !bytes.Equal(b[:], refB[:]) {
@@ -151,7 +308,7 @@ func TestRefreshBlindingKeepsSignaturesAndIsConcurrent(t *testing.T) {
 					return
 				}
 			}
-		}(g)
+		}()
 	}
 	wg.Wait()
 	close(errs)
@@ -216,17 +373,13 @@ type zeroReader struct{}
 
 func (zeroReader) Read(b []byte) (int, error) { clear(b); return len(b), nil }
 
-// withRandomSource runs f with the package random source replaced and the
-// process-wide blinding cleared, restoring both afterwards.
+// withRandomSource runs f with the package random source replaced,
+// restoring it afterwards.
 func withRandomSource(t *testing.T, r io.Reader, f func()) {
 	t.Helper()
-	oldSrc, oldBl := randomSource, blindingState.Load()
+	old := randomSource
 	randomSource = r
-	blindingState.Store(nil)
-	defer func() {
-		randomSource = oldSrc
-		blindingState.Store(oldBl)
-	}()
+	defer func() { randomSource = old }()
 	f()
 }
 
@@ -246,14 +399,6 @@ func TestBlindingWithoutRandomness(t *testing.T) {
 		r    io.Reader
 	}{{"failing", failingReader{}}, {"zeros", zeroReader{}}} {
 		withRandomSource(t, src.r, func() {
-			// Process-wide blinding cannot be created: callers must use the
-			// derived per-call blinding, never b = 0.
-			if bl := currentBlinding(); bl != nil {
-				t.Fatalf("%s: blinding created from a broken source", src.name)
-			}
-			if err := RefreshBlinding(nil); err == nil {
-				t.Fatalf("%s: RefreshBlinding succeeded", src.name)
-			}
 			k, err := ParsePrivateKey(db[:])
 			if err != nil {
 				t.Fatal(err)
@@ -273,30 +418,6 @@ func TestBlindingWithoutRandomness(t *testing.T) {
 				t.Fatalf("%s: public key changed", src.name)
 			}
 		})
-	}
-	// A source that recovers: the process-wide blinding is created on the
-	// next call (a transient failure does not disable it).
-	withRandomSource(t, failingReader{}, func() {
-		if currentBlinding() != nil {
-			t.Fatal("blinding from failing source")
-		}
-		randomSource = cryptoRandReader()
-		if currentBlinding() == nil {
-			t.Fatal("blinding not created after the source recovered")
-		}
-	})
-}
-
-// RefreshBlinding with a broken caller-supplied source returns an error
-// after a bounded number of draws instead of looping, and keeps the
-// current blinding.
-func TestRefreshBlindingBounded(t *testing.T) {
-	before := currentBlinding()
-	if err := RefreshBlinding(zeroReader{}); err == nil {
-		t.Fatal("zero source accepted")
-	}
-	if currentBlinding() != before {
-		t.Fatal("blinding replaced after an error")
 	}
 }
 
@@ -342,8 +463,7 @@ func TestSignFreshMasks(t *testing.T) {
 			if got != want {
 				t.Fatal("signature changed with the fresh randomness")
 			}
-			// 32 fresh bytes per signature (the process-wide blinding
-			// may draw once more on first use).
+			// 32 fresh bytes per signature.
 			if cr.n-before < 32 {
 				t.Fatalf("signature %d drew %d random bytes", i, cr.n-before)
 			}
@@ -365,7 +485,7 @@ func TestSignFreshMasks(t *testing.T) {
 	// Different fresh bytes give different masks for the same K.
 	var k, f1, f2 [32]byte
 	k[0], f2[0] = 1, 1
-	for _, label := range []byte{'K', 'D', 'Z', 'Y'} {
+	for _, label := range []byte{'K', 'D', 'Z', 'Y', 'B', 'C', 'P'} {
 		a := derivedMaskLimbs(&k, label, &f1)
 		b := derivedMaskLimbs(&k, label, &f2)
 		c := derivedMaskLimbs(&k, label, nil)
@@ -373,8 +493,8 @@ func TestSignFreshMasks(t *testing.T) {
 			t.Fatalf("mask %c does not depend on the fresh bytes", label)
 		}
 	}
-	r1, _ := derivedBlinding(&k, 'I', false, &f1)
-	r2, _ := derivedBlinding(&k, 'I', false, &f2)
+	r1 := derivedBlinding(&k, 'I', &f1)
+	r2 := derivedBlinding(&k, 'I', &f2)
 	if r1.equal(&r2) == 1 {
 		t.Fatal("rho does not depend on the fresh bytes")
 	}
@@ -394,10 +514,10 @@ func TestKeyReconstructionHasNoMultiplication(t *testing.T) {
 	}
 	// Functions that handle the secret sum itself: the key reconstruction
 	// (S-14) and the blinded fixed-base multiplication, whose input c1 +
-	// c2 + b is formed and consumed without multiplications (S-15).
+	// c2 + t is formed and consumed without multiplications (S-15, S-20).
 	targets := map[string][]string{
 		"privatekey.go": {"canonicalD", "dBytes", "Bytes"},
-		"blinding.go":   {"scalarBaseMultShares"},
+		"blinding.go":   {"scalarBaseMultShares", "scalarBaseMultSharesPair"},
 		"point.go":      {"scalarBaseMultCanonical"},
 	}
 	checked := 0
@@ -431,8 +551,8 @@ func TestKeyReconstructionHasNoMultiplication(t *testing.T) {
 			})
 		}
 	}
-	if checked != 5 {
-		t.Fatalf("checked %d of 5 functions", checked)
+	if checked != 6 {
+		t.Fatalf("checked %d of 6 functions", checked)
 	}
 	// The canonical shares and the Montgomery shares agree with d.
 	for i := 0; i < 200; i++ {

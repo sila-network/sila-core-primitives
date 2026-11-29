@@ -286,8 +286,12 @@ func signSecret(priv *PrivateKey, digest *[DigestSize]byte, extra *[ExtraEntropy
 		zl = derivedMaskLimbs(&nonces.k, 'Y', &fresh)
 		lambda2 := projectiveRandomiser(&zl)
 		clear(zl[:])
+		// Blinding of the two k·G computations (finding S-20): fresh per
+		// signature, so that the table points selected by the digits of
+		// k + t, k − t and t never repeat, even for a repeated nonce.
+		tb := derivedMaskLimbs(&nonces.k, 'B', &fresh)
 		// Per-signature inversion blinding rho.
-		rho, _ := derivedBlinding(&nonces.k, 'I', false, &fresh)
+		rho := derivedBlinding(&nonces.k, 'I', &fresh)
 		// Per-signature re-randomisation of the key shares (local copies;
 		// the stored key is not modified): d = (d1 + t) + (d2 - t). Only
 		// additions touch the stored shares.
@@ -298,9 +302,8 @@ func signSecret(priv *PrivateKey, digest *[DigestSize]byte, extra *[ExtraEntropy
 		d1.add(&priv.d1, &t)
 		d2.sub(&priv.d2, &t)
 		t.zero()
-		sig, ok := signWithNonce(&d1, &d2, &z, &k1, &k2, &m, &kc2, &lambda, &lambda2, &rho, func() (limbs, point) {
-			return derivedBaseBlinding(&nonces.k, 'B', &fresh)
-		})
+		sig, ok := signWithNonce(&d1, &d2, &z, &k1, &k2, &m, &kc2, &tb, &lambda, &lambda2, &rho)
+		clear(tb[:])
 		clear(m[:])
 		clear(kc2[:])
 		lambda.v = limbs{}
@@ -318,20 +321,22 @@ func signSecret(priv *PrivateKey, digest *[DigestSize]byte, extra *[ExtraEntropy
 
 // signWithNonce computes (r, s, v) for a given nonce k, given as
 // Montgomery shares k1 + k2 and as the same shares in canonical form
-// c1 + c2 (for k·G). It returns false if r or s is zero (probability
+// c1 + c2 (for k·G), with the blinding tb of the two k·G computations.
+// It returns false if r or s is zero (probability
 // about 2^-256), in which case the caller continues with the next nonce.
-func signWithNonce(d1, d2, z, k1, k2 *scalar, c1, c2 *limbs, lambda, lambda2 *fieldElement, rho *scalar, fallback func() (limbs, point)) (Signature, bool) {
+func signWithNonce(d1, d2, z, k1, k2 *scalar, c1, c2, tb *limbs, lambda, lambda2 *fieldElement, rho *scalar) (Signature, bool) {
 	// Fault checks (S-17, S-18): a computation error in k·G (for example
 	// an injected fault) gives a wrong R, and a signature from it, paired
 	// with a correct signature over the same digest (deterministic
-	// nonce), can expose the key. k·G is therefore computed twice, with
-	// independent projective randomisers (different intermediate values),
-	// and the results must be the same point and on the curve; otherwise
+	// nonce), can expose the key. k·G is therefore computed twice, as
+	// (k + t)·G − t·G and (k − t)·G + t·G with independent projective
+	// randomisers (different intermediate values; a fault in the shared
+	// t·G changes the two results in opposite directions, see
+	// scalarBaseMultSharesPair), and the results must be the same point and on the curve; otherwise
 	// no signature is released. A valid computation always passes, so
 	// these checks depend only on whether a fault occurred.
 	var R, R2 point
-	R.scalarBaseMultShares(c1, c2, lambda, fallback)
-	R2.scalarBaseMultShares(c1, c2, lambda2, fallback)
+	scalarBaseMultSharesPair(&R, &R2, c1, c2, tb, lambda, lambda2)
 	checkSamePoint(&R, &R2)
 	x, y, _ := R.affine()
 	checkSigningPoint(&x, &y)

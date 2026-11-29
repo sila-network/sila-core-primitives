@@ -330,6 +330,7 @@ func TestConstantTimeStatistical(t *testing.T) {
 	var in1, in2 scalar  // shares of in (k = in1 + in2), as in signing
 	var in1c, in2c limbs // the same shares in canonical form (k·G)
 	var lam fieldElement // projective randomiser of k·G
+	var blind limbs      // fresh blinding t of k·G (S-20), as in signing
 	// Keys are parsed once per secret set (setShares, as ParsePrivateKey)
 	// and then reused for every sample of that secret, as a long-lived key
 	// is in production: the timed Sign re-randomises its shares itself.
@@ -341,6 +342,7 @@ func TestConstantTimeStatistical(t *testing.T) {
 		in2.sub(k, &in1)
 		in1c, in2c = in1.canonical(), in2.canonical()
 		lam = ys[(idx*7)&63]
+		blind = rhos[(idx+64)&255].canonical()
 		*key = *kp
 		idx++
 	}
@@ -373,7 +375,7 @@ func TestConstantTimeStatistical(t *testing.T) {
 		{"diag: raw inverse", true, func() { sinkS.inv(&in) }},
 		{"diag: raw k·G", true, func() { sink.scalarBaseMult(&in) }},
 		{"masked inverse", false, func() { sinkS.invMaskedShares(&in1, &in2, &rhos[idx&255]) }},
-		{"masked k·G", false, func() { sink.scalarBaseMultShares(&in1c, &in2c, &lam, nil) }},
+		{"masked k·G", false, func() { sink.scalarBaseMultShares(&in1c, &in2c, &blind, &lam) }},
 		{"Sign", false, func() { Sign(key, digest) }},
 		{"PublicKey", false, func() { sinkP, _ = key.PublicKey() }},
 	}

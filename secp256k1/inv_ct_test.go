@@ -85,7 +85,7 @@ func TestScalarInvMatchesFermat(t *testing.T) {
 
 // TestDivstepsBound runs the half-delta divstep recurrence of inv_ct.go
 // on full-size integers (math/big) and checks that g reaches 0 within 590
-// steps (the bound the constant-time inversion relies on; it runs 620):
+// steps (the bound the constant-time inversion relies on; it runs exactly 590):
 // random inputs for both moduli, and structured ones (small values, powers
 // of two, runs of ones, values next to m, m/2, m/3).
 func TestDivstepsBound(t *testing.T) {
@@ -124,12 +124,28 @@ func TestDivstepsBound(t *testing.T) {
 			if steps > max {
 				max = steps
 			}
+			// The constant-time inversion (exactly 590 divsteps) must be
+			// right for every value of the sample, in particular for those
+			// that need the most divsteps.
+			x := bigToLimbs(new(big.Int).Mod(v, m))
+			minv := fieldPInv62
+			if m.Cmp(limbsToBig(scalarN.m)) == 0 {
+				minv = scalarNInv62
+			}
+			ml := bigToLimbs(m)
+			want := new(big.Int)
+			if gv := new(big.Int).Mod(v, m); gv.Sign() != 0 {
+				want.ModInverse(gv, m)
+			}
+			if got := modInverseCT(&x, &ml, minv); limbsToBig(got).Cmp(want) != 0 {
+				t.Fatalf("inverse wrong for %x (needs %d divsteps)", v, steps)
+			}
 		}
 	}
 	if max > 590 {
 		t.Fatalf("divsteps needed %d > 590", max)
 	}
-	t.Logf("maximum divsteps over the sample: %d (bound 590, run 620)", max)
+	t.Logf("maximum divsteps over the sample: %d (bound 590, run 590)", max)
 }
 
 // TestFieldInvMatchesFermat checks the field wrapper against the Fermat

@@ -21,10 +21,13 @@ package secp256k1
 // variant, see docs/SECP256K1-SECURITY-REVIEW.md; the original
 // delta = 1 recurrence has the bound
 // floor((49·256 + 57)/17) = 741 of Bernstein–Yang's Theorem 11.2). The
-// inversion always runs 10 batches of 62 divsteps (620 >= 590): the
+// inversion always runs 10 batches of 59 divsteps, exactly 590: the
 // number of operations does not depend on the input, and once g = 0 the
-// further divsteps leave f (= ±1) and d unchanged. TestDivstepsBound
-// checks the bound on random and structured inputs.
+// further divsteps leave f (= ±1) and d unchanged. Each batch starts
+// from the identity matrix times 8 = 2^3, so its matrix is scaled by
+// 2^(3+59) = 2^62 and the 62-bit updates below are unchanged.
+// TestDivstepsBound checks the bound on random and structured inputs and
+// checks the inversion of every value of its sample against math/big.
 //
 // Constant time: every divstep is computed with masks (no branch, no
 // data-dependent index); the 320-bit updates (wide.go, linComb,
@@ -34,9 +37,10 @@ package secp256k1
 
 import "math/bits"
 
-// divsteps62 runs 62 divsteps on the low words of (f, g), f odd, in
+// divsteps59 runs 59 divsteps on the low words of (f, g), f odd, in
 // constant time, and returns the new zeta and the transition matrix
-// (u, v; q, r) with 2^62·f' = u·f + v·g and 2^62·g' = q·f + r·g. With
+// (u, v; q, r) with 2^62·f' = u·f + v·g and 2^62·g' = q·f + r·g (the
+// matrix starts as 8·I, so the 59 steps give the scale 2^62). With
 // c1 = (zeta >= 0) and c2 = (g odd) as masks, one divstep is
 //
 //	g += (c1 ? -f : f) if c2;  (q, r) += (c1 ? -(u, v) : (u, v)) if c2
@@ -49,9 +53,9 @@ import "math/bits"
 // (g + f)/2) for g odd otherwise and (zeta + 1, f, g/2) for g even.
 // Only the low 64 - j bits are exact after j steps, enough for every
 // parity decision; the row sums |u| + |v| and |q| + |r| stay <= 2^62.
-func divsteps62(zeta int64, f, g uint64) (int64, int64, int64, int64, int64) {
-	u, v, q, r := int64(1), int64(0), int64(0), int64(1)
-	for i := 0; i < 62; i++ {
+func divsteps59(zeta int64, f, g uint64) (int64, int64, int64, int64, int64) {
+	u, v, q, r := int64(8), int64(0), int64(0), int64(8)
+	for i := 0; i < 59; i++ {
 		c1 := ^(zeta >> 63)       // all ones iff zeta >= 0
 		c2 := -int64(g & 1)       // all ones iff g is odd
 		x := (int64(f) ^ c1) - c1 // ±f
@@ -161,7 +165,7 @@ func modInverseCT(x, m *limbs, mInv62 uint64) limbs {
 	zeta := int64(0) // delta = 1/2
 	for i := 0; i < 10; i++ {
 		var u, v, q, r int64
-		zeta, u, v, q, r = divsteps62(zeta, f[0], g[0])
+		zeta, u, v, q, r = divsteps59(zeta, f[0], g[0])
 		// (f, g) <- T·(f, g) / 2^62; |f|, |g| <= m keeps the
 		// combinations below 2^318 in absolute value.
 		f, g = linShr62(&f, &g, u, v), linShr62(&f, &g, q, r)

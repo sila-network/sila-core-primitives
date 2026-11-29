@@ -100,7 +100,7 @@ func TestCompiledLoopsAreCounterBound(t *testing.T) {
 		`secp256k1\.\(\*scalar\)\.(inv|sqrN)`,
 		`secp256k1\.\(\*fieldElement\)\.(invFermat|sqrt|sqrN)`,
 		`secp256k1\.fieldPow2k1`,
-		`secp256k1\.divsteps62`,
+		`secp256k1\.divsteps59`,
 		`secp256k1\.modInverseCT`,
 	} {
 		funcs := objdump(t, bin, pat+`$`)
@@ -148,7 +148,7 @@ func TestCompiledInversionLoopsAreCounters(t *testing.T) {
 		}
 	}
 	for pat, want := range map[string][]uint64{
-		`secp256k1\.divsteps62`:        {62},
+		`secp256k1\.divsteps59`:        {59},
 		`secp256k1\.modInverseCT`:      {10, 5},
 		`secp256k1\.\(\*scalar\)\.inv`: nil,
 	} {
@@ -245,7 +245,7 @@ func counterLoopsOnly(body string, want []uint64) error {
 }
 
 // ctCounterNegativeControl is a 62-step loop with a data-dependent test
-// (like a branch on delta in divsteps62): the counter-loop check must
+// (like a branch on delta in divsteps59): the counter-loop check must
 // reject it.
 //
 //go:noinline

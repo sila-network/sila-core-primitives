@@ -42,10 +42,26 @@ implementation of the established network is the minimum, not the goal.
 5. **Nothing is hidden.** Every case where the reference is faster or
    better is reported next to the cases where SILA is.
 6. **The reference is a comparison oracle only.** It lives in a separate
-   module under `benchmarks/`, never in a SILA build.
+   module under `benchmarks/`, never in a SILA build. References are the
+   strongest available independent cryptographic libraries (for example
+   libsecp256k1, golang.org/x/crypto, decred) and published known-answer
+   vectors. **go-ethereum is not used in any SILA repository, not even
+   for comparison or measurement** (owner decision, 2026-11-29).
 7. **No merge before every approval gate passes**, and no merge without
    the owner's explicit approval.
 8. **No new spending without the owner's approval.**
+
+Approved components of the cryptographic phase, each held to this
+standard on its own:
+
+| # | Component | # | Component |
+|---|---|---|---|
+| 1 | Keccak-256 | 7 | BLAKE2b |
+| 2 | secp256k1 | 8 | ECIES |
+| 3 | ECDSA | 9 | Key Management |
+| 4 | secp256r1 | 10 | Address Generation |
+| 5 | BN256 | 11 | Signature Validation |
+| 6 | KZG4844 | 12 | Crypto Tests |
 
 ## Licensing of contributions
 

@@ -18,50 +18,51 @@ v4.0.1 (pure Go).
   kept unchanged in `benchmarks/geth-compare/results/`). Those figures are
   historical and are not re-labelled.
 
-## Current state (2026-11-29, S-20)
+## Current state (2026-11-29, S-20 and round 4)
 
-S-20 (fresh blinding for every k·G, owner decision: fix rather than
-accept) adds one fixed-base multiplication to Sign and one to PublicKey;
-Verify and Recover are unchanged. Measured on the development VM (Xeon
-2.1 GHz, shared, 3 interleaved runs of 3,000 iterations), 086aa98 → S-20:
-Sign about 40–49 → 54–60 µs (about +33 %), PublicKey about 18–25 →
-31–38 µs (about +75 %).
+Measured on GitHub runners, SILA and libsecp256k1 v0.7.1 on the same
+runner in the same job. SILA: in-package benchmarks, `benchstat`, n = 6,
+±0–1 %. libsecp256k1: its own benchmark programs (`bench`,
+`bench_ecmult`, `bench_internal`; 3 runs, average), default build (`-O2`;
+x86-64 assembly on amd64, none on arm64). Head `eb5b28a`, Benchmarks run
+[#46250679878](https://github.com/sila-network/sila-core-primitives/actions/runs/46250679878).
+Every case is reported, including those where libsecp256k1 is faster.
 
-GitHub runner ubuntu-24.04-arm (Neoverse-N2), head `63f70db`, Benchmarks
-run [#46208674077](https://github.com/sila-network/sila-core-primitives/actions/runs/46208674077):
-SILA in-package benchmarks (`benchstat`, n = 6, ±0 %) and libsecp256k1
-v0.7.1 with its own benchmark program (3 runs, average µs; built with its
-default options, `-O2`, no assembly on arm64). Results are reported as
-measured, including where libsecp256k1 is faster:
-
-| Operation | SILA | libsecp256k1 | Result |
-|---|---|---|---|
-| Sign | 54.62 µs | 25.1 µs | **libsecp256k1 2.18× faster** |
-| PublicKey (from a parsed key) | 32.96 µs | 18.3 µs (`ec_keygen`) | **libsecp256k1 1.80× faster** |
-| Verify | 31.90 µs | 38.6 µs | SILA 17 % faster |
-| Recover | 37.79 µs | 39.5 µs | SILA 4 % faster |
-| one fixed-base multiplication | 14.20 µs | not measured separately (`ec_keygen`, which includes it, 18.3 µs) | — |
+| Operation | ubuntu-24.04-arm (Neoverse-N2): SILA / libsecp256k1 | ubuntu-latest (AMD EPYC 7763): SILA / libsecp256k1 |
+|---|---|---|
+| one fixed-base multiplication (`ScalarBaseMult` / `ecmult_gen`) | **14.18 / 15.4 µs: SILA 8 % faster** | **14.51 / 15.8 µs: SILA 8 % faster** (run of `82f808d`: 14.29 µs) |
+| constant-time field inversion | **2.371 / 2.81 µs: SILA 16 % faster** | 2.558 / 2.04 µs: libsecp256k1 25 % faster |
+| constant-time scalar inversion | **2.397 / 2.81 µs: SILA 15 % faster** | 2.533 / 2.04 µs: libsecp256k1 24 % faster |
+| field multiplication | **15.2 / 20.1 ns: SILA 24 % faster** | **15.6 / 23.4–24.2 ns: SILA about 34 % faster** (run of `82f808d`) |
+| field squaring | **15.1 / 17.2 ns: SILA 12 % faster** | **16.1 / 17.5 ns: SILA 8 % faster** (run of `82f808d`) |
+| Verify | **31.92 / 38.4 µs: SILA 17 % faster** | **33.23 / 48.3 µs: SILA 31 % faster** |
+| Recover | **37.73 / 39.4 µs: SILA 4 % faster** | **40.22 / 49.5 µs: SILA 19 % faster** |
+| Sign | 53.26 / 25.1 µs: **libsecp256k1 2.12× faster** | 55.94 / 24.7 µs: **libsecp256k1 2.26× faster** |
+| PublicKey (from a parsed key; libsecp256k1 `ec_keygen`) | 32.24 / 18.3 µs: **libsecp256k1 1.76× faster** | 33.10 / 18.0 µs: **libsecp256k1 1.84× faster** |
 
 Why Sign and PublicKey are slower: SILA's protections, not its
-arithmetic. Sign makes three fixed-base multiplications (S-18 fault check:
-two independent computations; S-20: the fresh blinding point t·G) and
-PublicKey two (S-20); libsecp256k1 makes one, with a context-wide
-blinding value and no fault check. 3 × 14.2 µs = 42.6 µs of Sign is
-these multiplications. With both protections kept (owner decision), Sign
-can be faster than 25.1 µs only if one constant-time fixed-base
-multiplication takes less than about 4.4 µs on this CPU, more than three
-times faster than now and than libsecp256k1's own; PublicKey would need
-less than about 7 µs. No known constant-time technique gives that, so
-the target "faster than libsecp256k1" is **not reachable for Sign and
-PublicKey without removing a protection**. An alternative that keeps
-every protection was estimated from a CPU profile of Sign (development
-VM; point additions 59 %, table scans 6 %), not measured: a 6-bit window
-(43 instead of 52 additions, 32-entry scans, new SSE2/NEON scan code)
-would save about 4 % of Sign; not taken.
+arithmetic, whose building blocks are as fast or faster. Sign makes three
+fixed-base multiplications (S-18 fault check: two independent
+computations; S-20: the fresh blinding point t·G) and PublicKey two
+(S-20); libsecp256k1 makes one, with a context-wide blinding value and no
+fault check. 3 × 14.2 µs = 42.6 µs of Sign is these multiplications.
+Both protections are kept (owner decision).
 
-Keccak-256 on the same runner (mode asm, 10 interleaved runs, all 22
-cases p = 0.000): SILA 6.1 % – 11.6 % faster than the legacy Keccak-256 of
-golang.org/x/crypto/sha3, 0 allocations for both.
+Round 4 (2026-11-29; each step measured on the runners against the
+previous head, the rejected ones reverted or not committed):
+
+| Step | Result | Decision |
+|---|---|---|
+| Constant-time inversion in exactly 590 divsteps (10 × 59, matrix from 8·I) instead of 620 | inversion −3 % (arm64) | kept (`c0580b6`) |
+| divsteps in unsigned form | inversion +3.5 % (arm64), +5 % (amd64), although −7 % in a local micro-benchmark | reverted (`307ec3c`) |
+| inversion updates on signed 62-bit limbs (128-bit accumulation, no carry chains) | inversion −18 % (arm64), −28 % (amd64); Sign −2.2 % / −1 %, PublicKey −1.9 % / −1 % | kept (`eb5b28a`) |
+| interleaving the three fixed-base multiplications of Sign | no gain (local) | not committed |
+| fusing the field additions of the mixed addition in Go | upper bound about 6 % of Sign (local measurement: the additions are about 10 % of a mixed addition) | not done |
+| one HMAC seed for the six masks of Sign | about 2 % of Sign; changes the S-12/S-13 derivations | rejected (benefit too small for the change) |
+| one table scan for the three multiplications of Sign | about 3 % of Sign (profile); new SSE2/NEON code | rejected (benefit too small for new assembly) |
+| 6-bit window | about 4 % of Sign (profile estimate); new scan code, larger table | rejected (same reason) |
+| blinded variable-time inversion of the already blinded inputs | would remove the constant-time guarantee on secret paths | rejected (weakens a protection) |
+| caching the public key at parse time | moves the secret computation out of the measured PublicKey path | rejected (weakens the S-8 measurement) |
 
 ## Round 3 (2026-11-11, head `3561401`; libsecp256k1 through go-ethereum v1.17.10)
 

@@ -82,7 +82,9 @@ Constant-time techniques:
   Other architectures and `-tags purego` use the Go code.
 - Scalar and field inversions (the blinded k·ρ, the Z of k·G, the
   affine conversion of PublicKey): constant-time divstep algorithm
-  (Bernstein–Yang) in its half-delta form, always 10 × 62 = 620 divsteps,
+  (Bernstein–Yang) in its half-delta form, always 10 × 59 = 590 divsteps
+  (the bound for 256-bit inputs; 10 × 62 = 620 before 2026-11-29; the
+  updates use signed 62-bit limbs since then),
   mask-only steps. The bound relied on is 590 divsteps for 256-bit
   inputs, the convex-hull bound computed for this variant
   (safegcd-bounds analysis; libsecp256k1's modinv64 runs exactly 590

@@ -10,6 +10,10 @@ Second core primitive; not released. See `secp256k1/README.md`.
   fault check; PublicKey (d + t)·G − t·G. The process-wide blinding and
   `RefreshBlinding` are removed (API change). Results unchanged; Sign about
   +33 %, PublicKey about +75 %.
+- 2026-11-29, performance round 4: constant-time inversion in exactly
+  590 divsteps and on signed 62-bit limbs (−18 % arm64, −28 % amd64);
+  measured steps that did not help were reverted
+  (`docs/SECP256K1-PERFORMANCE.md`).
 - 2026-11-29, independence (owner decision): the comparison module
   `benchmarks/geth-compare` is replaced by `benchmarks/reference-compare`,
   which uses no Ethereum implementation: libsecp256k1 directly

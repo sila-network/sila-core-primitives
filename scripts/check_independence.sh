@@ -12,8 +12,10 @@
 #      dependency other than the SILA module in its build metadata, and
 #      embeds no foreign project or network name;
 #   5. production sources of the signature packages name no foreign
-#      project or network.
-# External implementations live only in benchmarks/geth-compare, a
+#      project or network;
+#   6. the comparison module and the workflows depend on no Ethereum
+#      implementation (go-ethereum or its packages).
+# External implementations live only in benchmarks/reference-compare, a
 # separate module that is never part of a SILA build.
 set -euo pipefail
 cd "$(dirname "$0")/.."
@@ -78,6 +80,13 @@ echo "no foreign dependency or name in the binary"
 echo "== 5. production sources of the signature packages"
 if grep -EIin "$names|\beip-?[0-9]|\berc-?[0-9]|ecrecover" $(ls secp256k1/*.go txsig/*.go account/*.go | grep -v '_test\.go$'); then
   fail "foreign names in production sources"
+fi
+echo "clean"
+
+echo "== 6. no Ethereum implementation in the comparison module or the workflows"
+if grep -Ein 'github\.com/ethereum/|go-ethereum' benchmarks/reference-compare/go.mod benchmarks/reference-compare/go.sum \
+     benchmarks/reference-compare/*.go .github/workflows/*.yml; then
+  fail "Ethereum implementation referenced"
 fi
 echo "clean"
 echo "PASS"

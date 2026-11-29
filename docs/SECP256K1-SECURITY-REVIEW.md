@@ -21,8 +21,11 @@ The SILA module has no third-party dependencies and works offline; it does
 not connect to, or depend on, any blockchain network. Production code
 imports only the Go standard library and SILA packages, and names no
 external project (`TestIndependentProductionCode`). External
-implementations are used only as test oracles in the separate module
-`benchmarks/geth-compare`. No code was copied from them; the GLV and
+implementations (libsecp256k1, decred, golang.org/x/crypto/sha3) are used
+only as test oracles in the separate module `benchmarks/reference-compare`;
+none of them belongs to another blockchain's node software (until
+2026-11-29 the module also used go-ethereum v1.17.10, removed by owner
+decision). No code was copied from them; the GLV and
 curve constants are mathematical facts derived and checked independently
 with `math/big` in tests.
 

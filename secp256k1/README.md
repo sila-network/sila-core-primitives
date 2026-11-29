@@ -58,18 +58,20 @@ and that this library does not invent.
 
 Byte-identical signatures, identical verification and recovery verdicts,
 identical value rules, recovery-value encodings, key parsing and
-addresses, measured against go-ethereum v1.17.10 (libsecp256k1) and
-decred as test oracles: [`docs/SECP256K1-PARITY.md`](../docs/SECP256K1-PARITY.md).
-The comparison tests live in `benchmarks/geth-compare` (a separate module).
+addresses, measured against independent implementations used as test
+oracles — libsecp256k1 (C, through its cffi bindings in coincurve), decred
+(Go) and the Keccak-256 of golang.org/x/crypto/sha3:
+[`docs/SECP256K1-PARITY.md`](../docs/SECP256K1-PARITY.md). The comparison
+tests live in `benchmarks/reference-compare` (a separate module).
 
 ## Performance
 
-GitHub ubuntu-24.04-arm runner (Neoverse-N2), commit `0f62f69`, against
-libsecp256k1 (C, through go-ethereum's binding): Sign 40.2 µs vs 26.6 µs
-(Sign computes k·G twice as a fault check, which libsecp256k1 does not),
-Verify 32.7 µs vs 33.6 µs, Recover 38.6 µs vs 39.0 µs, public key
-18.4 µs; 0 allocations. Faster than decred (pure Go) in every operation.
-Results depend on the CPU; details and amd64 figures:
+Since S-20 (fresh blinding for every k·G) Sign computes three fixed-base
+multiplications (two for the fault check, one for the shared blinding
+point) and PublicKey two; Verify and Recover use public inputs only and
+are unchanged. Signing makes 0 heap allocations. Measured figures against
+libsecp256k1 and decred on GitHub runners, and the history of every
+optimisation step:
 [`docs/SECP256K1-PERFORMANCE.md`](../docs/SECP256K1-PERFORMANCE.md).
 
 ## References

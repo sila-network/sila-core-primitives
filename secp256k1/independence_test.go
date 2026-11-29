@@ -18,7 +18,7 @@ import (
 // account) is independent: it imports only the Go standard library and
 // SILA packages, and it does not name external projects or networks.
 // External implementations appear only in _test.go files and in the
-// separate comparison module benchmarks/geth-compare.
+// separate comparison module benchmarks/reference-compare.
 func TestIndependentProductionCode(t *testing.T) {
 	const self = "github.com/sila-network/sila-core-primitives/"
 	stdOrSILA := func(path string) bool {

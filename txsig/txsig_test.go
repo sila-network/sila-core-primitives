@@ -4,13 +4,10 @@
 package txsig
 
 import (
-	"encoding/hex"
 	"math/big"
 	"math/rand"
-	"strconv"
 	"testing"
 
-	"github.com/sila-network/sila-core-primitives/keccak"
 	"github.com/sila-network/sila-core-primitives/secp256k1"
 )
 
@@ -25,18 +22,9 @@ func b32(v *big.Int) [32]byte {
 	return out
 }
 
-func key(t *testing.T, hexKey string) *secp256k1.PrivateKey {
-	t.Helper()
-	b, _ := hex.DecodeString(hexKey)
-	k, err := secp256k1.ParsePrivateKey(b)
-	if err != nil {
-		t.Fatal(err)
-	}
-	return k
-}
-
-// The rules mirror go-ethereum's crypto.ValidateSignatureValues
-// (homestead=true for Strict, false for RecoveryCompatible).
+// The rules as written in the package documentation and in
+// docs/SECP256K1-SIGNATURE-CONTRACT.md, in math/big: 1 <= r < n,
+// 1 <= s < n, v in {0, 1}; Strict additionally s <= (n-1)/2.
 func TestParseValuesRules(t *testing.T) {
 	one := big.NewInt(1)
 	vals := []*big.Int{
@@ -44,11 +32,11 @@ func TestParseValuesRules(t *testing.T) {
 		new(big.Int).Sub(bigN, one), bigN, new(big.Int).Add(bigN, one),
 		new(big.Int).Sub(new(big.Int).Lsh(one, 256), one),
 	}
-	ref := func(v byte, r, s *big.Int, homestead bool) bool {
+	ref := func(v byte, r, s *big.Int, strict bool) bool {
 		if r.Cmp(one) < 0 || s.Cmp(one) < 0 {
 			return false
 		}
-		if homestead && s.Cmp(halfN) > 0 {
+		if strict && s.Cmp(halfN) > 0 {
 			return false
 		}
 		return r.Cmp(bigN) < 0 && s.Cmp(bigN) < 0 && (v == 0 || v == 1)
@@ -155,50 +143,39 @@ func TestChainV(t *testing.T) {
 	}
 }
 
-// personalDigest is the "signed message" digest used by the ERC-2098 test
-// vectors: Keccak-256("\x19Ethereum Signed Message:\n" + len + message).
-func personalDigest(msg string) [32]byte {
-	return keccak.Sum256([]byte("\x19Ethereum Signed Message:\n" + strconv.Itoa(len(msg)) + msg))
-}
-
-// Test vectors from ERC-2098 (https://eips.ethereum.org/EIPS/eip-2098,
-// CC0). They are produced by deterministic RFC 6979 signing, so SILA's
-// Sign must reproduce r, s and v exactly.
-func TestCompactYParityVectors(t *testing.T) {
-	priv := key(t, "1234567890123456789012345678901234567890123456789012345678901234")
-	vectors := []struct {
-		msg, r, s   string
-		v           byte
-		yParityAndS string
-	}{
-		{"Hello World",
-			"68a020a209d3d56c46f38cc50a33f704f4a9a10a59377f8dd762ac66910e9b90",
-			"7e865ad05c4035ab5792787d4a0297a43617ae897930a6fe4d822b8faea52064", 27,
-			"7e865ad05c4035ab5792787d4a0297a43617ae897930a6fe4d822b8faea52064"},
-		{"It's a small(er) world",
-			"9328da16089fcba9bececa81663203989f2df5fe1faa6291a45381c81bd17f76",
-			"139c6d6b623b42da56557e5e734a43dc83345ddfadec52cbe24d0cc64f550793", 28,
-			"939c6d6b623b42da56557e5e734a43dc83345ddfadec52cbe24d0cc64f550793"},
-	}
-	pub, _ := priv.PublicKey()
-	for _, vec := range vectors {
-		d := personalDigest(vec.msg)
+// The y-parity compact form is r || (yParity·2^255 + s), as written in the
+// package documentation; checked in math/big for random keys and digests
+// of both parities, with a round trip and recovery of the signer. (The
+// signatures themselves are covered by the RFC 6979, Wycheproof and
+// libsecp256k1 tests.)
+func TestCompactYParityLayout(t *testing.T) {
+	rng := rand.New(rand.NewSource(4))
+	seen := [2]int{}
+	for i := 0; i < 400; i++ {
+		priv, _ := secp256k1.GeneratePrivateKey(rng)
+		pub, _ := priv.PublicKey()
+		var d [32]byte
+		rng.Read(d[:])
 		sig, err := secp256k1.Sign(priv, d)
 		if err != nil {
 			t.Fatal(err)
 		}
-		r, s := sig.R(), sig.S()
 		v, _ := sig.RecoveryID()
-		lv, _ := LegacyV(v)
-		if hex.EncodeToString(r[:]) != vec.r || hex.EncodeToString(s[:]) != vec.s || lv != vec.v {
-			t.Fatalf("%q: signature differs from the ERC-2098 vector", vec.msg)
+		if v > 1 {
+			continue
+		}
+		seen[v]++
+		r, s := sig.R(), sig.S()
+		want := new(big.Int).SetBytes(s[:])
+		if v == 1 {
+			want.SetBit(want, 255, 1)
 		}
 		c, err := CompactYParity(sig)
 		if err != nil {
 			t.Fatal(err)
 		}
-		if hex.EncodeToString(c[:32]) != vec.r || hex.EncodeToString(c[32:]) != vec.yParityAndS {
-			t.Fatalf("%q: compact form differs", vec.msg)
+		if [32]byte(c[:32]) != r || [32]byte(c[32:]) != b32(want) {
+			t.Fatalf("case %d: compact form differs from r || (yParity·2^255 + s)", i)
 		}
 		back, err := ParseCompactYParity(c[:])
 		if err != nil {
@@ -213,11 +190,15 @@ func TestCompactYParityVectors(t *testing.T) {
 			t.Fatal("compact form does not recover the signer")
 		}
 	}
+	if seen[0] < 100 || seen[1] < 100 {
+		t.Fatalf("parities not both covered: %v", seen)
+	}
 }
 
-// The ERC-2098 form and the generic r || s form are different formats.
-// They coincide only when yParity is 0; with yParity 1 the generic strict
-// parser rejects the ERC-2098 bytes (the top bit makes s high or >= n).
+// The y-parity compact form and the generic r || s form are different
+// formats. They coincide only when yParity is 0; with yParity 1 the
+// generic strict parser rejects the y-parity bytes (the top bit makes s
+// high or >= n).
 func TestCompactFormsAreDistinct(t *testing.T) {
 	rng := rand.New(rand.NewSource(2))
 	seen := [2]bool{}
@@ -243,7 +224,7 @@ func TestCompactFormsAreDistinct(t *testing.T) {
 			t.Fatal("yParity 1 must set the top bit")
 		}
 		if _, err := secp256k1.ParseSignature(c[:]); err == nil {
-			t.Fatal("generic strict parser accepted ERC-2098 bytes with yParity 1")
+			t.Fatal("generic strict parser accepted y-parity bytes with yParity 1")
 		}
 	}
 	if !seen[0] || !seen[1] {

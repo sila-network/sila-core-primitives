@@ -12,7 +12,8 @@ import (
 
 // Private key 1 has the public key G; its address is the widely published
 // 0x7E5F4552091A69125d5DfCb7b8C2659029395Bdf. The differential test against
-// go-ethereum's crypto.PubkeyToAddress is in benchmarks/geth-compare.
+// independent implementations (decred public keys, golang.org/x/crypto/sha3
+// Keccak-256) is TestParityAddress in benchmarks/reference-compare.
 func TestAddressOfKeyOne(t *testing.T) {
 	k := make([]byte, 32)
 	k[31] = 1

@@ -6,7 +6,8 @@ change is reviewed.
 ## Ground rules
 
 1. **Output never changes for speed.** Every change must keep Keccak-256
-   byte-identical to the Ethereum variant. Do not remove, skip or weaken a
+   byte-identical to the original Keccak-256 (official Keccak known-answer
+   tests, padding 0x01). Do not remove, skip or weaken a
    failing test to make CI pass.
 2. **No dependencies** in the main module. Comparison code that needs other
    projects goes in a separate module under `benchmarks/`.
@@ -14,7 +15,7 @@ change is reviewed.
    `keccak/keccakf_avx512_amd64.s`) are never edited by hand. Change
    `internal/gen` and run `go generate ./keccak`.
 4. **Performance claims** need reproducible measurements: the
-   `benchmarks/geth-compare/run.sh` output plus `benchstat`, and the machine
+   `benchmarks/reference-compare/run.sh` output plus `benchstat`, and the machine
    description.
 5. **Only original work or compatible licenses.** Do not copy code from other
    projects unless its license allows it, and keep every notice that license

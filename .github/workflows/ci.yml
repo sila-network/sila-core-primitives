@@ -201,29 +201,40 @@ jobs:
       - name: Verify portable build
         run: python -I scripts/verify_independent.py "$RUNNER_TEMP/sila-keccak256-purego"
 
-  geth-equivalence:
-    name: Equivalence with go-ethereum v1.17.10 (Keccak; secp256k1 vs libsecp256k1 and decred)
+  reference-equivalence:
+    name: Equivalence with independent implementations (Keccak vs x/crypto/sha3; secp256k1 vs libsecp256k1 and decred)
     runs-on: ubuntu-latest
     defaults:
       run:
         shell: bash
-        working-directory: benchmarks/geth-compare
+        working-directory: benchmarks/reference-compare
+    env:
+      # The secp256k1 tests fail (instead of skipping) without the oracle.
+      SILA_REQUIRE_ORACLES: "1"
     steps:
       - uses: actions/checkout@v4
       - uses: actions/setup-go@v5
         with:
           go-version: "1.25.x"
           cache: false
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+      - name: libsecp256k1 oracle (coincurve 21.0.0, bundled libsecp256k1)
+        run: |
+          python -m venv "$RUNNER_TEMP/oracle"
+          "$RUNNER_TEMP/oracle/bin/pip" install --only-binary=:all: coincurve==21.0.0
+          echo "SILA_LIBSECP256K1_PYTHON=$RUNNER_TEMP/oracle/bin/python" >> "$GITHUB_ENV"
       - name: go vet
         run: go vet .
-      - name: Same output as go-ethereum (all kernels)
+      - name: Same output as x/crypto/sha3 legacy Keccak-256 (all kernels)
         run: |
-          go test -count=1 -run 'TestSameOutput|TestRandomAgainstGeth|TestDispatchReport' -v . | grep -E 'enabled|^(ok|FAIL|---)'
-          go test -count=1 -run 'TestSameOutput|TestRandomAgainstGeth' . -args -sila.noavx512
-          go test -count=1 -tags purego -run 'TestSameOutput|TestRandomAgainstGeth' .
-      - name: secp256k1 differential (libsecp256k1 via cgo, decred v4)
-        run: go test -count=1 -run 'Secp256k1' -v . | grep -E '^(ok|FAIL|---)'
-      - name: secp256k1 parity (addresses, raw recovery, value rules, transaction values, hedged nonces)
+          go test -count=1 -run 'TestSameOutput|TestRandomAgainstReference|TestDispatchReport' -v . | grep -E 'enabled|^(ok|FAIL|---)'
+          go test -count=1 -run 'TestSameOutput|TestRandomAgainstReference' . -args -sila.noavx512
+          go test -count=1 -tags purego -run 'TestSameOutput|TestRandomAgainstReference' .
+      - name: secp256k1 differential (libsecp256k1, decred v4)
+        run: go test -count=1 -run 'Secp256k1|Libsecp256k1' -v . | grep -E '^(ok|FAIL|---)|coincurve'
+      - name: secp256k1 parity (addresses, raw recovery, value rules, recovery values, hedged nonces)
         run: go test -count=1 -run 'Parity' -v . | grep -E '^(ok|FAIL|---)|parity_test'
       # Performance is measured on dedicated hardware with run.sh, not on
       # shared CI runners whose timings are not comparable.

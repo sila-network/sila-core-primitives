@@ -49,7 +49,7 @@ cryptographic software can be proven free of bugs.
 
 | Gate | Required evidence | Current status |
 |---|---|---|
-| Algorithm correctness | Official Keccak known-answer vectors, independent oracle, differential tests with go-ethereum, streaming/chunking tests | Verified in CI for PR #1; re-check on release commit |
+| Algorithm correctness | Official Keccak known-answer vectors, independent oracles (PyCryptodome, OpenSSL), differential tests with golang.org/x/crypto/sha3 (go-ethereum v1.17.10 until 2026-11-29), streaming/chunking tests | Verified in CI for PR #1; re-check on release commit |
 | CPU safety and portability | Tests for AVX-512 selection/disable flags, fallback, bounded preemption, assembly memory and register rules; runtime tests on the CPU/OS combinations to be supported | Tested in CI on available runners; the production target inventory still needs definition |
 | Static analysis | CodeQL for Go, Python and Actions, with open alerts reviewed individually | CodeQL workflow passed on PR head `6062a908`; alert-triage decision still required |
 | Quality and reproducibility | Go version matrix, race detector, fuzz tests, deterministic generated files, reproducible build inputs | Verified in CI for PR #1; re-check on the exact release commit |

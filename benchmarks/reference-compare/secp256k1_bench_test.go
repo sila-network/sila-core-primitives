@@ -1,7 +1,7 @@
 // SPDX-License-Identifier: Apache-2.0
 // Copyright 2026 Ahmed Ibrahim
 
-package gethcompare
+package referencecompare
 
 import (
 	"math/rand"
@@ -9,13 +9,13 @@ import (
 
 	"github.com/decred/dcrd/dcrec/secp256k1/v4"
 	decredecdsa "github.com/decred/dcrd/dcrec/secp256k1/v4/ecdsa"
-	gethcrypto "github.com/ethereum/go-ethereum/crypto"
 	sila "github.com/sila-network/sila-core-primitives/secp256k1"
 )
 
-// Head-to-head secp256k1 benchmarks. libsecp256k1 is C (cgo) with
-// hand-tuned field arithmetic; decred is pure Go. SILA is pure Go with a
-// constant-time design.
+// Head-to-head secp256k1 benchmarks in Go: SILA (constant-time design,
+// Go with amd64/arm64 field assembly) and decred (pure Go). libsecp256k1
+// (C) is measured with its own benchmark program on the same runner
+// (bench.yml), not through a Go binding.
 
 type secpFixture struct {
 	priv   *sila.PrivateKey
@@ -43,7 +43,6 @@ func newSecpFixture() secpFixture {
 
 func BenchmarkSecp256k1(b *testing.B) {
 	f := newSecpFixture()
-	gk, _ := gethcrypto.ToECDSA(f.kb[:])
 	dk := secp256k1.PrivKeyFromBytes(f.kb[:])
 	dpub := dk.PubKey()
 	var dr, ds secp256k1.ModNScalar
@@ -57,11 +56,6 @@ func BenchmarkSecp256k1(b *testing.B) {
 			sila.Sign(f.priv, f.digest)
 		}
 	})
-	b.Run("op=sign/impl=libsecp256k1", func(b *testing.B) {
-		for i := 0; i < b.N; i++ {
-			gethcrypto.Sign(f.digest[:], gk)
-		}
-	})
 	b.Run("op=sign/impl=decred", func(b *testing.B) {
 		for i := 0; i < b.N; i++ {
 			decredecdsa.SignCompact(dk, f.digest[:], false)
@@ -72,11 +66,6 @@ func BenchmarkSecp256k1(b *testing.B) {
 			sila.Verify(f.pub, f.digest, f.sig)
 		}
 	})
-	b.Run("op=verify/impl=libsecp256k1", func(b *testing.B) {
-		for i := 0; i < b.N; i++ {
-			gethcrypto.VerifySignature(f.pubU[:], f.digest[:], f.rec[:64])
-		}
-	})
 	b.Run("op=verify/impl=decred", func(b *testing.B) {
 		for i := 0; i < b.N; i++ {
 			dsig.Verify(f.digest[:], dpub)
@@ -85,11 +74,6 @@ func BenchmarkSecp256k1(b *testing.B) {
 	b.Run("op=recover/impl=sila", func(b *testing.B) {
 		for i := 0; i < b.N; i++ {
 			sila.RecoverPublicKey(f.digest, f.sig)
-		}
-	})
-	b.Run("op=recover/impl=libsecp256k1", func(b *testing.B) {
-		for i := 0; i < b.N; i++ {
-			gethcrypto.Ecrecover(f.digest[:], f.rec[:])
 		}
 	})
 	b.Run("op=recover/impl=decred", func(b *testing.B) {

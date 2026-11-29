@@ -1,12 +1,34 @@
 # SILA secp256k1 — performance record
 
-Comparison with two independent implementations, used as references only
-(separate module `benchmarks/geth-compare`): libsecp256k1 (C, through
-go-ethereum v1.17.10's cgo binding) and decred dcrd secp256k1/v4 v4.0.1
-(pure Go). The benchmark `BenchmarkSecp256k1` uses the same key and digest
-for every implementation and calls each one through its public API.
+Comparison with two independent implementations, used as references only:
+libsecp256k1 (C, bitcoin-core/secp256k1) and decred dcrd secp256k1/v4
+v4.0.1 (pure Go).
 
-## Current state (2026-11-11, performance round 3, head `3561401`)
+- **Method since 2026-11-29** (`benchmarks/reference-compare`,
+  `.github/workflows/bench.yml`): `BenchmarkSecp256k1` measures SILA and
+  decred in the same Go process with the same key and digest;
+  libsecp256k1 v0.7.1 (commit `1a53f496`) is built on the same runner and
+  measured with its own benchmark program (`bench ecdsa_sign ecdsa_verify
+  ecdsa_recover ec_keygen`, 20,000 iterations, 3 runs). The two harnesses
+  differ (Go benchmark loop versus C loop without call overhead), so the
+  comparison is indicative.
+- **Until 2026-11-28** the sections below measured libsecp256k1 through
+  the cgo binding of go-ethereum v1.17.10 in the module
+  `benchmarks/geth-compare` (removed by owner decision; its raw results are
+  kept unchanged in `benchmarks/geth-compare/results/`). Those figures are
+  historical and are not re-labelled.
+
+## Current state (2026-11-29, S-20)
+
+S-20 (fresh blinding for every k·G, owner decision: fix rather than
+accept) adds one fixed-base multiplication to Sign and one to PublicKey;
+Verify and Recover are unchanged. Measured on the development VM (Xeon
+2.1 GHz, shared, 3 interleaved runs of 3,000 iterations), 086aa98 → S-20:
+Sign about 40–49 → 54–60 µs (about +33 %), PublicKey about 18–25 →
+31–38 µs (about +75 %). Runner figures against libsecp256k1 and decred
+are recorded below from the Benchmarks workflow of the final head.
+
+## Round 3 (2026-11-11, head `3561401`; libsecp256k1 through go-ethereum v1.17.10)
 
 Results on GitHub runners, SILA versus libsecp256k1 (go-ethereum
 v1.17.10 cgo binding), same job and inputs, `benchstat` medians, n = 6,

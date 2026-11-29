@@ -20,7 +20,9 @@ func pattern(n int) []byte {
 // Vectors with independent provenance:
 //   - 0xCC: Keccak team KAT (ShortMsgKAT_256, Len=8).
 //   - pattern(n) and "a"*10^6: PyCryptodome 4.4.0 keccak (XKCP-based C code),
-//     re-confirmed against go-ethereum v1.17.10 in ../bench.
+//     re-confirmed against the legacy Keccak-256 of golang.org/x/crypto/sha3
+//     v0.55.0 (2026-11-29; at recording time also against go-ethereum
+//     v1.17.10).
 func TestExtendedVectors(t *testing.T) {
 	cases := []struct {
 		name string

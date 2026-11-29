@@ -4,6 +4,22 @@
 
 Second core primitive; not released. See `secp256k1/README.md`.
 
+- 2026-11-29, S-20 (Codex P1 on `086aa98`): every k·G uses a fresh
+  blinding t, so the selected table points no longer repeat for a repeated
+  key and digest. Sign computes (k + t)·G − t·G and (k − t)·G + t·G for the
+  fault check; PublicKey (d + t)·G − t·G. The process-wide blinding and
+  `RefreshBlinding` are removed (API change). Results unchanged; Sign about
+  +33 %, PublicKey about +75 %.
+- 2026-11-29, independence (owner decision): the comparison module
+  `benchmarks/geth-compare` is replaced by `benchmarks/reference-compare`,
+  which uses no Ethereum implementation: libsecp256k1 directly
+  (coincurve's cffi bindings, `libsecp256k1_oracle.py`), decred, and the
+  Keccak-256 of golang.org/x/crypto/sha3. The ERC-2098 vectors (txsig) and
+  the ERC-20 identifier digests (keccak) are replaced by independent
+  checks. Earlier results stay unchanged in
+  `benchmarks/geth-compare/results/`; the entries below are kept as
+  written at the time.
+
 - Constant-time field, scalar and group arithmetic (no `math/big`):
   fused row-wise field multiplication with a dedicated reduction for p,
   unrolled Montgomery arithmetic for n, inversion and square root by fixed

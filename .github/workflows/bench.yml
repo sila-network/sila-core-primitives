@@ -94,6 +94,14 @@ jobs:
           cmake --build "$src/build" -j 4 >/dev/null
           for i in 1 2 3; do
             SECP256K1_BENCH_ITERS=20000 "$src/build/bin/bench" ecdsa_sign ecdsa_verify ecdsa_recover ec_keygen
+            # Building blocks, for a direct comparison with SILA's
+            # in-package benchmarks: one fixed-base multiplication
+            # (ecmult_gen vs ScalarBaseMult) and the constant-time
+            # inversions and field operations (bench_internal). Only the
+            # first line of bench_ecmult (ecmult_gen) is needed; the
+            # multi-point benchmarks that follow are cut off.
+            { SECP256K1_BENCH_ITERS=20000 timeout 120 "$src/build/bin/bench_ecmult" simple || true; } | grep -m1 '^ecmult_gen' || true
+            SECP256K1_BENCH_ITERS=200000 "$src/build/bin/bench_internal" field scalar | grep -E '^(field_(mul|sqr|inverse|inverse_var)|scalar_(mul|inverse|inverse_var)) '
           done | tee "$RESULTS/libsecp256k1.txt"
           {
             echo

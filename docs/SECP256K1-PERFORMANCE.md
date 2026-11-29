@@ -25,8 +25,42 @@ accept) adds one fixed-base multiplication to Sign and one to PublicKey;
 Verify and Recover are unchanged. Measured on the development VM (Xeon
 2.1 GHz, shared, 3 interleaved runs of 3,000 iterations), 086aa98 → S-20:
 Sign about 40–49 → 54–60 µs (about +33 %), PublicKey about 18–25 →
-31–38 µs (about +75 %). Runner figures against libsecp256k1 and decred
-are recorded below from the Benchmarks workflow of the final head.
+31–38 µs (about +75 %).
+
+GitHub runner ubuntu-24.04-arm (Neoverse-N2), head `63f70db`, Benchmarks
+run [#46208674077](https://github.com/sila-network/sila-core-primitives/actions/runs/46208674077):
+SILA in-package benchmarks (`benchstat`, n = 6, ±0 %) and libsecp256k1
+v0.7.1 with its own benchmark program (3 runs, average µs; built with its
+default options, `-O2`, no assembly on arm64). Results are reported as
+measured, including where libsecp256k1 is faster:
+
+| Operation | SILA | libsecp256k1 | Result |
+|---|---|---|---|
+| Sign | 54.62 µs | 25.1 µs | **libsecp256k1 2.18× faster** |
+| PublicKey (from a parsed key) | 32.96 µs | 18.3 µs (`ec_keygen`) | **libsecp256k1 1.80× faster** |
+| Verify | 31.90 µs | 38.6 µs | SILA 17 % faster |
+| Recover | 37.79 µs | 39.5 µs | SILA 4 % faster |
+| one fixed-base multiplication | 14.20 µs | not measured separately (`ec_keygen`, which includes it, 18.3 µs) | — |
+
+Why Sign and PublicKey are slower: SILA's protections, not its
+arithmetic. Sign makes three fixed-base multiplications (S-18 fault check:
+two independent computations; S-20: the fresh blinding point t·G) and
+PublicKey two (S-20); libsecp256k1 makes one, with a context-wide
+blinding value and no fault check. 3 × 14.2 µs = 42.6 µs of Sign is
+these multiplications. With both protections kept (owner decision), Sign
+can be faster than 25.1 µs only if one constant-time fixed-base
+multiplication takes less than about 4.4 µs on this CPU, more than three
+times faster than now and than libsecp256k1's own; PublicKey would need
+less than about 7 µs. No known constant-time technique gives that, so
+the target "faster than libsecp256k1" is **not reachable for Sign and
+PublicKey without removing a protection**. Measured alternatives that
+keep every protection and their effect on Sign (development VM): a 6-bit
+window (43 instead of 52 additions, 32-entry scans) about −4 %, not
+taken; the remaining costs are listed in "Where the time goes".
+
+Keccak-256 on the same runner (mode asm, 10 interleaved runs, all 22
+cases p = 0.000): SILA 6.1 % – 11.6 % faster than the legacy Keccak-256 of
+golang.org/x/crypto/sha3, 0 allocations for both.
 
 ## Round 3 (2026-11-11, head `3561401`; libsecp256k1 through go-ethereum v1.17.10)
 

@@ -30,9 +30,11 @@ package secp256k1
 // checks the inversion of every value of its sample against math/big.
 //
 // Constant time: every divstep is computed with masks (no branch, no
-// data-dependent index); the 320-bit updates (wide.go, linComb,
-// linShr62, linShr62Mod) are straight-line; the only loops are the fixed batch
-// and step counters (checked on the compiled code by ctasm_test.go).
+// data-dependent index); the updates on signed 62-bit limbs (wide.go,
+// s62Update, s62UpdateMod, s62ReduceOnce, s62CondNegAddM) are
+// straight-line apart from fixed limb counters; the only loops are the
+// fixed batch, step and limb counters (checked on the compiled code by
+// ctasm_test.go).
 // Correctness is tested against math/big and the Fermat inversions.
 
 import "math/bits"
@@ -156,38 +158,33 @@ func linShr62Mod(d, e *wide, u, v int64, m *limbs, M *wide, mInv62 uint64) wide 
 }
 
 // modInverseCT returns x^-1 mod m for an odd prime m < 2^256 and x < m
-// (0 for x = 0), in constant time. mInv62 is m^-1 mod 2^62.
+// (0 for x = 0), in constant time. mInv62 is m^-1 mod 2^62. The 256-bit
+// values are held as five signed 62-bit limbs (s62, wide.go) during the
+// divstep batches.
 func modInverseCT(x, m *limbs, mInv62 uint64) limbs {
-	M := wideFromLimbs(m)
-	f, g := M, wideFromLimbs(x)
-	var d, e wide // f ≡ d·x, g ≡ e·x (mod m); -m < d, e < m
+	M := s62FromLimbs(m)
+	f, g := M, s62FromLimbs(x)
+	var d, e s62 // f ≡ d·x, g ≡ e·x (mod m); -m < d, e < m
 	e[0] = 1
 	zeta := int64(0) // delta = 1/2
 	for i := 0; i < 10; i++ {
 		var u, v, q, r int64
-		zeta, u, v, q, r = divsteps59(zeta, f[0], g[0])
-		// (f, g) <- T·(f, g) / 2^62; |f|, |g| <= m keeps the
-		// combinations below 2^318 in absolute value.
-		f, g = linShr62(&f, &g, u, v), linShr62(&f, &g, q, r)
-		// (d, e) <- T·(d, e) / 2^62 mod m (see linShr62Mod).
-		d, e = linShr62Mod(&d, &e, u, v, m, &M, mInv62), linShr62Mod(&d, &e, q, r, m, &M, mInv62)
+		// The low 64 bits of f and g (two's complement) for the batch.
+		f0 := uint64(f[0]) | uint64(f[1])<<62
+		g0 := uint64(g[0]) | uint64(g[1])<<62
+		zeta, u, v, q, r = divsteps59(zeta, f0, g0)
+		// (d, e) <- T·(d, e) / 2^62 mod m; (f, g) <- T·(f, g) / 2^62,
+		// with |f|, |g| <= m.
+		s62UpdateMod(&d, &e, u, v, q, r, &M, mInv62)
+		s62Update(&f, &g, u, v, q, r)
 	}
 	// g = 0 and f = ±gcd(x, m) = ±1, so x^-1 ≡ ±d with -m < d < m.
 	// (For x = 0, f = m is positive and d = 0.) Negate d if f < 0, then
 	// add m if the result is negative.
-	neg := uint64(int64(f[4]) >> 63)
-	var zero wide
-	nd := wideSub(&zero, &d)
-	for i := range d {
-		d[i] ^= (d[i] ^ nd[i]) & neg
-	}
-	sign := uint64(int64(d[4]) >> 63)
-	addM := wide{M[0] & sign, M[1] & sign, M[2] & sign, M[3] & sign, M[4] & sign}
-	md := wideAdd(&d, &addM)
-	out := limbs{md[0], md[1], md[2], md[3]}
+	out := s62CondNegAddM(&d, f[4]>>63, &M)
 	clear(d[:])
 	clear(e[:])
-	clear(md[:])
-	clear(nd[:])
+	clear(f[:])
+	clear(g[:])
 	return out
 }

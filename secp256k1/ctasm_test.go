@@ -55,7 +55,7 @@ func TestCompiledConstantTimeFunctions(t *testing.T) {
 		`secp256k1\.\(\*modulus\)\.(add|sub|neg|reduceOnce)`,
 		`secp256k1\.\(\*point\)\.(add|double|addMixed|selectFrom|neg)`,
 		// Constant-time divstep inversion (inv_ct.go, wide.go).
-		`secp256k1\.(linComb|linShr62|linShr62Mod|wideMulAdd|wideMulWord|wideAdd|wideSub)`,
+		`secp256k1\.(linComb|linShr62|linShr62Mod|wideMulAdd|wideMulWord|wideAdd|wideSub|s62Update|s62UpdateMod|s62ReduceOnce|s62CondNegAddM)`,
 		// selectLimbs, lessThan, isZeroLimbs and equalLimbs are inlined
 		// into the functions above and checked as part of them.
 	}
@@ -149,7 +149,7 @@ func TestCompiledInversionLoopsAreCounters(t *testing.T) {
 	}
 	for pat, want := range map[string][]uint64{
 		`secp256k1\.divsteps59`:        {59},
-		`secp256k1\.modInverseCT`:      {10, 5},
+		`secp256k1\.modInverseCT`:      {10},
 		`secp256k1\.\(\*scalar\)\.inv`: nil,
 	} {
 		funcs := objdump(t, bin, pat+`$`)

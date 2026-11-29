@@ -1,12 +1,13 @@
 # SILA Core Primitives — Keccak-256 (V1.1)
 
-**Status:** Independent implementation, output-identical to Ethereum's
-Keccak-256. **Not yet independently security-audited or approved for
-production.**
+**Status:** Independent implementation of the original Keccak-256,
+output-identical to the official Keccak known-answer tests and to
+independent implementations. **Not yet independently security-audited or
+approved for production.**
 
 This is the first component of the SILA network core. It provides the legacy
-Keccak-256 digest (original 0x01 padding, as used by Ethereum) for
-protocol-compatible hashing. It does **not** implement a blockchain, signature
+Keccak-256 digest (the original 0x01 padding of the Keccak SHA-3
+submission, not FIPS 202 SHA3-256) for protocol hashing. It does **not** implement a blockchain, signature
 scheme, Merkle tree, encoding format or consensus.
 
 ## Package and commands
@@ -16,8 +17,9 @@ scheme, Merkle tree, encoding format or consensus.
 - `cmd/sila-keccak256` — digest of stdin, printed as hex.
 - `scripts/verify_independent.py` — 907-case cross-check against independent
   oracles (PyCryptodome and/or OpenSSL ≥ 3.2).
-- `benchmarks/geth-compare` — separate Go module benchmarking SILA against
-  go-ethereum v1.17.10 on the same machine.
+- `benchmarks/reference-compare` — separate Go module that compares SILA
+  with independent implementations on the same machine (Keccak-256:
+  golang.org/x/crypto/sha3; secp256k1: libsecp256k1 and decred).
 
 ## Implementation
 
@@ -46,31 +48,26 @@ go test -run '^$' -fuzz FuzzSum256 -fuzztime 60s ./keccak
 go build -o sila-keccak256 ./cmd/sila-keccak256
 python3 -I scripts/verify_independent.py ./sila-keccak256
 
-# Head-to-head benchmark against go-ethereum (needs Go 1.25+ and network
-# access to the Go module proxy):
-cd benchmarks/geth-compare && ./run.sh asm && ./run.sh noavx && ./run.sh purego
+# Head-to-head benchmark against golang.org/x/crypto/sha3 (needs Go 1.25+
+# and network access to the Go module proxy):
+cd benchmarks/reference-compare && ./run.sh asm && ./run.sh noavx && ./run.sh purego
 ```
 
-## Measured performance (summary)
+## Measured performance
 
-SILA vs go-ethereum v1.17.10, same machine, same process, Go 1.25.4,
-`GOAMD64=v1`, 10 interleaved runs per case, `benchstat` (Mann-Whitney,
-p<0.05). The value is geth time / SILA time, geometric mean over 22 cases
-(32 B to 1 MiB, one-shot and streaming); above 1.00× means SILA is faster.
-Full tables, raw data and the list of unmeasured platforms:
-`docs/PERFORMANCE-2026-11-08.md`.
+SILA allocates nothing (0 allocs/op, 0 B/op) in every case. SILA V1
+(original) reached 43.8 MB/s at 1 MiB on the reference VM; V1.1 reaches
+about 616 MB/s there.
 
-| CPU (where) | SILA default vs geth default | Cases significant | SILA portable vs geth asm |
-|---|---|---|---|
-| Intel Xeon, model 173 (reference VM) | **1.26×** (AVX-512) | 22/22 | 1.09× (19/22) |
-| Intel Xeon 6973P-C (GitHub) | **1.25×** (AVX-512) | 22/22 | 1.09× (21/22) |
-| AMD EPYC 9V74, Zen 4 (GitHub) | **1.27×** (AVX-512) | 22/22 | 1.10× (22/22) |
-| Arm Neoverse-N2, Linux arm64 (GitHub, 2 images) | **1.11×** | 22/22 | — |
-| Apple M1, virtual, macOS (GitHub) | 1.20× (indicative, very noisy) | 18/22 | — |
-
-SILA allocates nothing (0 allocs/op, 0 B/op) in every case; geth's
-`Keccak256Hash` allocates once per call. SILA V1 (original) reached
-43.8 MB/s at 1 MiB on the reference VM; V1.1 reaches about 616 MB/s.
+- **Current comparison:** `benchmarks/reference-compare` against the
+  legacy Keccak-256 of golang.org/x/crypto/sha3, on every platform of
+  `.github/workflows/bench.yml` (10 interleaved runs per case,
+  `benchstat`).
+- **Historical comparison (2026-11-08, release V1.1):** full tables, raw
+  data and the list of unmeasured platforms are in
+  `docs/PERFORMANCE-2026-11-08.md`, with the raw results in
+  `benchmarks/geth-compare/results/`. These are kept unchanged as
+  recorded; the reference implementation at the time is named there.
 
 Not measured: amd64 CPUs that really lack AVX-512 (simulated by forcing the
 portable kernel), Graviton/Ampere, Apple Silicon on bare metal, and any
@@ -94,16 +91,17 @@ protocol objects without an explicit serialization specification.
 ## Originality and third-party material
 
 SILA Core Primitives is an original, independent SILA project. No code from
-go-ethereum, golang.org/x/crypto, XKCP or any other implementation was
-copied. The algorithm is a public specification; the test vectors are
+any other implementation was copied. The algorithm is a public specification; the test vectors are
 published known answers; lane complementing is a published technique
 (Bertoni et al., *Keccak implementation overview*, §2.2).
 
-The separate module `benchmarks/geth-compare` **depends on** go-ethereum
-v1.17.10 (LGPL-3.0) only to compare results and speed. go-ethereum is
-fetched by the Go toolchain at build time and is not part of this repository.
-CI installs PyCryptodome as a test oracle; it is not distributed either.
-See `docs/SECURITY-REVIEW-2026-11-08.md` §7.
+The separate module `benchmarks/reference-compare` **depends on**
+golang.org/x/crypto v0.55.0 (BSD-3-Clause) and decred secp256k1 v4.0.1
+(ISC) only to compare results and speed; they are fetched by the Go
+toolchain at build time and are not part of this repository. CI installs
+PyCryptodome and coincurve 21.0.0 (MIT OR Apache-2.0, which bundles
+libsecp256k1, MIT) as test oracles, and builds libsecp256k1 v0.7.1 for its
+own benchmark program; none of them is distributed.
 
 ## License, copyright and trademarks
 

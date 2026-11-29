@@ -3,7 +3,7 @@
 """Summarise every results/<dir>/<mode>.{txt,csv} into one Markdown table.
 
 Usage: python3 -I platforms.py results/dir1 results/dir2 ...
-Columns: platform, CPU, mode, geomean time ratio, range of per-case
+Columns: platform, CPU, mode, reference implementation, geomean time ratio, range of per-case
 differences, significant cases, 1 MiB throughput (streaming), allocations.
 """
 import os
@@ -53,8 +53,16 @@ def allocs(txt):
     return a
 
 
-print("| Results | CPU | os/arch | Mode | geomean (geth time / SILA time) | Per-case range | Significant | 1 MiB streaming MB/s (SILA vs geth) | allocs/op SILA / geth |")
-print("|---|---|---|---|---:|---|---:|---|---|")
+def reference(al):
+    """The label of the reference implementation in a result file: every
+    impl other than "sila" (results from before 2026-11-29 name it as
+    recorded at the time)."""
+    other = sorted(k for k in al if k != "sila")
+    return other[0] if other else "?"
+
+
+print("| Results | CPU | os/arch | Mode | Reference | geomean (reference time / SILA time) | Per-case range | Significant | 1 MiB streaming MB/s (SILA vs reference) | allocs/op SILA / reference |")
+print("|---|---|---|---|---|---:|---|---:|---|---|")
 for d in sys.argv[1:]:
     for mode in ("asm", "noavx", "purego"):
         txt, csv = os.path.join(d, mode + ".txt"), os.path.join(d, mode + ".csv")
@@ -68,6 +76,7 @@ for d in sys.argv[1:]:
         mib = [x for x in r if x[0] == "Streaming" and x[1] == 1 << 20]
         mbs = f"{(1 << 20) / mib[0][2] / 1e6:.1f} vs {(1 << 20) / mib[0][3] / 1e6:.1f}" if mib else "—"
         al = allocs(txt)
-        alloc = f"{'/'.join(map(str, sorted(al.get('sila', []))))} / {'/'.join(map(str, sorted(al.get('geth', []))))}"
+        ref = reference(al)
+        alloc = f"{'/'.join(map(str, sorted(al.get('sila', []))))} / {'/'.join(map(str, sorted(al.get(ref, []))))}"
         gm = geomean(csv)
-        print(f"| `{os.path.basename(d)}` | {cpu} | {arch} | {mode} | {gm:.3f}× | {rng} | {len(sig)}/{len(r)} | {mbs} | {alloc} |")
+        print(f"| `{os.path.basename(d)}` | {cpu} | {arch} | {mode} | {ref} | {gm:.3f}× | {rng} | {len(sig)}/{len(r)} | {mbs} | {alloc} |")

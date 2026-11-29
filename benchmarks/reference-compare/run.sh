@@ -1,9 +1,10 @@
 #!/bin/sh
 # SPDX-License-Identifier: Apache-2.0
 # Reproducible head-to-head runs. Same toolchain, flags, core and inputs.
-#   ./run.sh asm      SILA default kernel (AVX-512 when available) vs geth default
-#   ./run.sh noavx    SILA portable Go kernel vs geth default (amd64 only)
-#   ./run.sh purego   SILA portable Go kernel vs geth portable Go
+# The reference is the legacy Keccak-256 of golang.org/x/crypto/sha3.
+#   ./run.sh asm      SILA default kernel (AVX-512 when available) vs reference default
+#   ./run.sh noavx    SILA portable Go kernel vs reference default (amd64 only)
+#   ./run.sh purego   SILA portable Go kernel vs reference portable Go
 # Output: $RESULTS/<mode>.txt (default RESULTS=results).
 # Compare with: benchstat -col /impl -row .name,/size $RESULTS/<mode>.txt
 set -e
@@ -33,7 +34,7 @@ cpu_model() {
 }
 
 # Equivalence first: numbers are only recorded if both produce identical digests.
-go test $TAGS -count=1 -run 'TestSameOutput|TestRandomAgainstGeth' . $ARGS
+go test $TAGS -count=1 -run 'TestSameOutput|TestRandomAgainstReference' . $ARGS
 {
   echo "# mode: $MODE"
   go version
@@ -48,10 +49,10 @@ if command -v taskset >/dev/null 2>&1 && [ "$(nproc 2>/dev/null || echo 1)" -gt 
   PIN="taskset -c 2"
 fi
 # The test binary is built once and run 10 times. Each run measures every
-# size for both implementations, so SILA and geth samples are interleaved
+# size for both implementations, so SILA and reference samples are interleaved
 # in time and slow drift of a shared host affects both sides equally
 # (go test -count 10 would instead take all samples of one side in a row).
-BIN=$(mktemp "${TMPDIR:-/tmp}/geth-compare.XXXXXX")
+BIN=$(mktemp "${TMPDIR:-/tmp}/reference-compare.XXXXXX")
 trap 'rm -f "$BIN"' EXIT
 go test $TAGS -c -o "$BIN" .
 for i in 1 2 3 4 5 6 7 8 9 10; do

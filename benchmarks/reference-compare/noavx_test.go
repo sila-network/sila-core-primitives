@@ -1,6 +1,6 @@
 // SPDX-License-Identifier: Apache-2.0
 
-package gethcompare
+package referencecompare
 
 import (
 	"flag"
@@ -12,7 +12,7 @@ import (
 )
 
 // Test-harness-only switch: force SILA onto its portable Go kernel while
-// go-ethereum keeps its amd64 assembly (models a CPU without AVX-512).
+// the reference keeps its amd64 assembly (models a CPU without AVX-512).
 //
 //go:linkname silaUseAVX512 github.com/sila-network/sila-core-primitives/keccak.useAVX512
 var silaUseAVX512 bool

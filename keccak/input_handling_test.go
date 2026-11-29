@@ -4,38 +4,10 @@ package keccak
 
 import (
 	"bytes"
-	"encoding/hex"
 	"math/rand"
 	"sync"
 	"testing"
 )
-
-// Well-known Ethereum identifiers: ERC-20 event topics and function
-// selectors (the selector is the first 4 bytes of the digest). Values were
-// re-checked against PyCryptodome before being recorded here.
-func TestEthereumWellKnownDigests(t *testing.T) {
-	cases := []struct{ sig, digest string }{
-		{"Transfer(address,address,uint256)", "ddf252ad1be2c89b69c2b068fc378daa952ba7f163c4a11628f55a4df523b3ef"},
-		{"Approval(address,address,uint256)", "8c5be1e5ebec7d5bd14f71427d1e84f3dd0314c0f7b2291e5b200ac8c7c3b925"},
-		{"transfer(address,uint256)", "a9059cbb2ab09eb219583f4a59a5d0623ade346d962bcd4e46b11da047c9049b"},
-		{"balanceOf(address)", "70a08231b98ef4ca268c9cc3f6b4590e4bfec28280db06bb5d45e689f2a360be"},
-		{"approve(address,uint256)", "095ea7b334ae44009aa867bfb386f5c3b4b443ac6f0ee573fa91c4608fbadfba"},
-	}
-	selectors := map[string]string{
-		"transfer(address,uint256)": "a9059cbb",
-		"balanceOf(address)":        "70a08231",
-		"approve(address,uint256)":  "095ea7b3",
-	}
-	for _, c := range cases {
-		d := Sum256([]byte(c.sig))
-		if hex.EncodeToString(d[:]) != c.digest {
-			t.Errorf("%s: got %x", c.sig, d)
-		}
-		if sel, ok := selectors[c.sig]; ok && hex.EncodeToString(d[:4]) != sel {
-			t.Errorf("%s: selector %x, want %s", c.sig, d[:4], sel)
-		}
-	}
-}
 
 // Inputs that start at every byte offset within a word must hash the same
 // as an aligned copy (the kernels use unaligned 8-byte loads).

@@ -1,11 +1,13 @@
 # SPDX-License-Identifier: Apache-2.0
 #
-# Head-to-head benchmark of SILA Keccak-256 against go-ethereum v1.17.10 on
-# GitHub-hosted runners. These are shared virtual machines: numbers are
-# indicative and noisier than dedicated hardware, but each job compares
-# both implementations on the same machine, in the same process, with the
-# same toolchain, so the ratio is meaningful. Raw outputs are uploaded as
-# artifacts and summarised on the run page.
+# Head-to-head benchmarks on GitHub-hosted runners against independent
+# implementations: SILA Keccak-256 against the legacy Keccak-256 of
+# golang.org/x/crypto/sha3, and SILA secp256k1 against decred (Go, same
+# process) and libsecp256k1 (C, its own benchmark program, same runner).
+# These are shared virtual machines: numbers are indicative and noisier
+# than dedicated hardware, but each job compares the implementations on
+# the same machine. Raw outputs are uploaded as artifacts and summarised
+# on the run page.
 
 name: Benchmarks
 
@@ -14,6 +16,7 @@ on:
   pull_request:
     paths:
       - "keccak/**"
+      - "secp256k1/**"
       - "internal/gen/**"
       - "benchmarks/**"
       - ".github/workflows/bench.yml"
@@ -37,7 +40,7 @@ jobs:
     defaults:
       run:
         shell: bash
-        working-directory: benchmarks/geth-compare
+        working-directory: benchmarks/reference-compare
     env:
       RESULTS: ${{ github.workspace }}/bench-results
     steps:
@@ -60,6 +63,71 @@ jobs:
           if [ "$(go env GOARCH)" = "amd64" ]; then modes="asm noavx purego"; else modes="asm"; fi
           echo "modes: $modes"
           for m in $modes; do ./run.sh "$m"; done
+
+      - name: secp256k1 (SILA vs decred, Go)
+        run: |
+          go test -c -o "$RUNNER_TEMP/secp.test" .
+          for i in 1 2 3 4 5 6; do
+            "$RUNNER_TEMP/secp.test" -test.run '^$' -test.bench 'Secp256k1' -test.benchmem -test.cpu 1 -test.benchtime 200ms
+          done | tee "$RESULTS/secp256k1.txt"
+          {
+            echo
+            echo "### secp256k1 (Go)"
+            echo
+            echo '```'
+            "$(go env GOPATH)/bin/benchstat" -col /impl -row /op -filter '.unit:(sec/op)' "$RESULTS/secp256k1.txt"
+            echo '```'
+          } | tee -a "$GITHUB_STEP_SUMMARY"
+
+      - name: secp256k1 (libsecp256k1 v0.7.1, its own benchmark program)
+        env:
+          # bitcoin-core/secp256k1 tag v0.7.1 (peeled commit).
+          LIBSECP256K1_COMMIT: 1a53f4961f337b4d166c25fce72ef0dc88806618
+        run: |
+          src="$RUNNER_TEMP/libsecp256k1"
+          git init -q "$src"
+          git -C "$src" fetch -q --depth 1 https://github.com/bitcoin-core/secp256k1 "$LIBSECP256K1_COMMIT"
+          git -C "$src" checkout -q FETCH_HEAD
+          [ "$(git -C "$src" rev-parse HEAD)" = "$LIBSECP256K1_COMMIT" ]
+          cmake -S "$src" -B "$src/build" -DCMAKE_BUILD_TYPE=Release -DSECP256K1_ENABLE_MODULE_RECOVERY=ON \
+            -DSECP256K1_BUILD_BENCHMARK=ON -DSECP256K1_BUILD_TESTS=OFF -DSECP256K1_BUILD_EXHAUSTIVE_TESTS=OFF >/dev/null
+          cmake --build "$src/build" -j 4 >/dev/null
+          for i in 1 2 3; do
+            SECP256K1_BENCH_ITERS=20000 "$src/build/bin/bench" ecdsa_sign ecdsa_verify ecdsa_recover ec_keygen
+            # Building blocks, for a direct comparison with SILA's
+            # in-package benchmarks: one fixed-base multiplication
+            # (ecmult_gen vs ScalarBaseMult) and the constant-time
+            # inversions and field operations (bench_internal). Only the
+            # first line of bench_ecmult (ecmult_gen) is needed; the
+            # multi-point benchmarks that follow are cut off.
+            # stdbuf: stdout is fully buffered on a pipe, and the timeout would
+            # otherwise discard the line (macOS has no stdbuf; run unbuffered).
+            lb=""; command -v stdbuf >/dev/null && lb="stdbuf -oL"
+            { SECP256K1_BENCH_ITERS=20000 timeout 120 $lb "$src/build/bin/bench_ecmult" simple || true; } | grep -m1 '^ecmult_gen' || true
+            SECP256K1_BENCH_ITERS=200000 "$src/build/bin/bench_internal" field scalar | grep -E '^(field_(mul|sqr|inverse|inverse_var)|scalar_(mul|inverse|inverse_var)) '
+          done | tee "$RESULTS/libsecp256k1.txt"
+          {
+            echo
+            echo "### secp256k1 (libsecp256k1 $LIBSECP256K1_COMMIT, µs per operation, 3 runs)"
+            echo
+            echo '```'
+            cat "$RESULTS/libsecp256k1.txt"
+            echo '```'
+          } | tee -a "$GITHUB_STEP_SUMMARY"
+
+      - name: secp256k1 building blocks (in-package)
+        working-directory: secp256k1
+        run: |
+          go test -run '^$' -bench '^Benchmark(Sign|Verify|Recover|PublicKey|FieldMul|FieldSquare|FieldInv|FieldInvVartime|ScalarInv|ScalarInvVartime|ScalarBaseMult)$' \
+            -benchmem -count 6 -benchtime 200ms . | tee "$RESULTS/secp256k1-blocks.txt"
+          {
+            echo
+            echo "### secp256k1 building blocks"
+            echo
+            echo '```'
+            "$(go env GOPATH)/bin/benchstat" -filter '.unit:(sec/op)' "$RESULTS/secp256k1-blocks.txt"
+            echo '```'
+          } | tee -a "$GITHUB_STEP_SUMMARY"
 
       - name: Portable kernel variants (mem vs locals)
         working-directory: keccak

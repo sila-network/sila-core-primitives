@@ -22,6 +22,31 @@ change is reviewed.
    requires. Say where any third-party material comes from in the pull
    request.
 
+## Engineering standard for every SILA component (owner decision, 2026-11-29)
+
+This applies to every current SILA tool and every future component, each
+on its own, without exception. Functional parity with the reference
+implementation of the established network is the minimum, not the goal.
+
+1. **Original SILA implementation.** No copied code; no reference
+   implementation in SILA's dependencies or identity.
+2. **Full functional parity**, shown by differential tests against
+   independent implementations and published known-answer vectors.
+3. **Better performance and resource use wherever possible**: speed,
+   allocations and memory. Security is never traded for speed: a security
+   fix that costs time is kept, and the cost is reported.
+4. **Superiority is proven, not claimed.** Fair, reproducible measurements
+   against the reference on the same hardware, under the same conditions,
+   in the same job, with raw data and statistics (`benchstat`) kept in the
+   repository or the workflow artifacts.
+5. **Nothing is hidden.** Every case where the reference is faster or
+   better is reported next to the cases where SILA is.
+6. **The reference is a comparison oracle only.** It lives in a separate
+   module under `benchmarks/`, never in a SILA build.
+7. **No merge before every approval gate passes**, and no merge without
+   the owner's explicit approval.
+8. **No new spending without the owner's approval.**
+
 ## Licensing of contributions
 
 The project is licensed under Apache License 2.0, and the rights in the
